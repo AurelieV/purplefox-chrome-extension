@@ -325,10 +325,14 @@ function extractResultGem() {
   // ACCEPTED RESULTS
   document.querySelectorAll(".match-row").forEach((row) => {
     const cells = row.querySelectorAll(".match-element");
+    // The player cell now holds an extra "Assign Match Hero"/hero line below the
+    // name, so match only the first line (the "Name (GameId)" line).
+    const player1Text = (cells[1]?.innerText || "").trim().split("\n")[0].trim();
+    const player2Text = (cells[2]?.innerText || "").trim().split("\n")[0].trim();
     const [, playerName1 = null, playerGameId1 = null] =
-      (cells[1]?.innerText || "").trim().match(PLAYER_REGEXP) || [];
+      player1Text.match(PLAYER_REGEXP) || [];
     const [, playerName2 = null, playerGameId2 = null] =
-      (cells[2]?.innerText || "").trim().match(PLAYER_REGEXP) || [];
+      player2Text.match(PLAYER_REGEXP) || [];
 
     const tableNumber = parseInt(cells[0]?.innerText);
     result[tableNumber] = {
