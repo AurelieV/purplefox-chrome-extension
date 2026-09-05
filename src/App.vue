@@ -24,6 +24,11 @@
           Extract meta
         </button>
       </div>
+      <div v-if="canExtractSeating" class="flex justify-center mt-2">
+        <button class="button" @click="extractSeating" :disabled="isLoading">
+          Extract seating
+        </button>
+      </div>
       <div v-if="canExtractHeroes" class="flex justify-center mt-2">
         <button class="button" @click="extractHeroes" :disabled="isLoading">
           Extract heroes
@@ -63,18 +68,33 @@
         </p>
       </div>
       <div v-else-if="metaState === 'done' && metaTsv" class="mt-2">
-        <button class="button" @click="copyMeta">
-          Copy meta ({{ metaCount }})
-        </button>
-        <p v-if="metaTimeLabel" class="mt-1 text-xs text-center text-gray-500">
-          Extracted at {{ metaTimeLabel }}
-        </p>
-        <textarea
-          readonly
-          :value="metaTsv"
-          rows="3"
-          class="w-full p-1 mt-1 text-xs border rounded"
-        ></textarea>
+        <template v-if="isMetaForCurrentEvent">
+          <div class="flex justify-center gap-2">
+            <button class="button" @click="copyMeta">
+              Copy meta ({{ metaCount }})
+            </button>
+            <button class="button-secondary" @click="dismissMeta">
+              Dismiss
+            </button>
+          </div>
+          <p v-if="metaTimeLabel" class="mt-1 text-xs text-center text-gray-500">
+            Extracted at {{ metaTimeLabel }}
+          </p>
+          <textarea
+            readonly
+            :value="metaTsv"
+            rows="3"
+            class="w-full p-1 mt-1 text-xs border rounded"
+          ></textarea>
+        </template>
+        <div v-else class="flex flex-col items-center">
+          <p class="text-sm text-center text-gray-600">
+            A meta extraction from another event is still stored.
+          </p>
+          <button class="mt-2 button-secondary" @click="dismissMeta">
+            Dismiss
+          </button>
+        </div>
       </div>
       <p v-if="message" class="mt-2">{{ message }}</p>
       <button
@@ -121,6 +141,8 @@ export default defineComponent({
       canExtractHeroes,
       canExtractStandings,
       canExtractMeta,
+      canExtractSeating,
+      currentEventId,
     } = usePath();
 
     const token = ref("");
@@ -137,6 +159,8 @@ export default defineComponent({
       canExtractHeroes,
       canExtractStandings,
       canExtractMeta,
+      canExtractSeating,
+      currentEventId,
       tab: ref("main"),
       message: ref(""),
       isLoading: ref(false),
@@ -144,6 +168,7 @@ export default defineComponent({
       metaTsv: ref(""),
       metaCount: ref(0),
       metaAt: ref(0),
+      metaEventId: ref(null),
       token,
     };
   },
@@ -222,6 +247,36 @@ export default defineComponent({
         }
       );
     },
+    async extractSeating() {
+      this.isLoading = true;
+      let [tab] = await chrome.tabs.query({
+        active: true,
+        currentWindow: true,
+      });
+      if (!tab) {
+        this.isLoading = false;
+        return;
+      }
+      chrome.scripting.executeScript(
+        {
+          target: { tabId: tab.id as number },
+          function: extractSeatingCarde,
+          args: [this.token ?? ""],
+        },
+        (results: any) => {
+          const { result } = results[0];
+          // Nothing usable to copy when the round could not be resolved.
+          if (result.errorCount === 0) {
+            navigator.clipboard.writeText(JSON.stringify(result.value));
+            setTimeout(() => {
+              this.message = "";
+            }, 2000);
+          }
+          this.message = result.message;
+          this.isLoading = false;
+        }
+      );
+    },
     async extractCardePlayers() {
       this.isLoading = true;
       let [tab] = await chrome.tabs.query({
@@ -276,6 +331,15 @@ export default defineComponent({
         this.message = "Copy failed — click inside the popup, then retry";
       }
     },
+    dismissMeta() {
+      chrome.storage.local.remove(["metaResult", "metaStatus"]);
+      this.metaState = "";
+      this.metaTsv = "";
+      this.metaCount = 0;
+      this.metaAt = 0;
+      this.metaEventId = null;
+      this.message = "";
+    },
     loadMetaFromStorage() {
       chrome.storage.local.get(
         ["metaStatus", "metaResult"],
@@ -292,12 +356,25 @@ export default defineComponent({
             this.metaTsv = metaResult.tsv || "";
             this.metaCount = metaResult.count || 0;
             this.metaAt = metaResult.at || 0;
+            this.metaEventId = metaResult.eventId ?? null;
+          } else {
+            // Dismissed or never extracted: without this the refs keep the last result.
+            this.metaTsv = "";
+            this.metaCount = 0;
+            this.metaAt = 0;
+            this.metaEventId = null;
           }
         }
       );
     },
   },
   computed: {
+    // The stored result outlives the event it was extracted from, so only offer it on that
+    // event. When either id is unknown there is nothing to compare: keep showing it.
+    isMetaForCurrentEvent() {
+      if (!this.metaEventId || !this.currentEventId) return true;
+      return String(this.metaEventId) === String(this.currentEventId);
+    },
     metaTimeLabel() {
       return this.metaAt ? new Date(this.metaAt).toLocaleTimeString() : "";
     },
@@ -497,6 +574,112 @@ async function extractStandingCarde(token) {
   return { value: result, message, errorCount: 0 };
 }
 
+// Carde calls the R0 seating a "player meeting" round. It is not exposed under a seating
+// route (that name is taken by draft seatings), so the round is found by its type, then read
+// through the regular matches-list endpoint.
+async function extractSeatingCarde(token) {
+  const SEATING_ROUND_TYPES = ["PLAYER_MEETING", "RANDOM_PLAYER_MEETING"];
+  const get = (url) =>
+    fetch(url, {
+      method: "GET",
+      headers: {
+        Authorization: `Token ${token}`,
+      },
+      credentials: "include",
+    });
+
+  const [, eventId] = window.location.pathname.match(/\/events\/(\d+)/) || [];
+  if (!eventId) {
+    return {
+      value: [],
+      message: "Open an event page on Carde first",
+      errorCount: 1,
+    };
+  }
+
+  // Being on the pairings of a round means that round is the one wanted.
+  let [, roundId] =
+    window.location.pathname.match(/\/pairings\/round\/(\d+)/) || [];
+
+  if (!roundId) {
+    const phasesUrl = `https://api.admin.carde.io/api/v2/organize/events/${eventId}/tournament-phases/?avoid_cache=true`;
+    const phasesResponse = await get(phasesUrl);
+    if (!phasesResponse.ok) {
+      return {
+        value: [],
+        message: `Error fetching rounds: ${phasesResponse.statusText}`,
+        errorCount: 1,
+      };
+    }
+    const phasesData = await phasesResponse.json();
+    const phases = phasesData?.results || phasesData;
+    if (!Array.isArray(phases)) {
+      return {
+        value: [],
+        message: "Unexpected answer from carde when listing rounds",
+        errorCount: 1,
+      };
+    }
+
+    const rounds = [];
+    phases.forEach((phase: any) =>
+      (phase?.rounds || []).forEach((round: any) => rounds.push(round))
+    );
+    const seatingRound = rounds
+      .filter(
+        (round: any) =>
+          SEATING_ROUND_TYPES.includes(round?.round_type) &&
+          round?.pairings_status === "GENERATED"
+      )
+      .sort((a: any, b: any) => a.round_number - b.round_number)[0];
+
+    if (!seatingRound) {
+      return {
+        value: [],
+        message: "No player meeting round with generated pairings",
+        errorCount: 1,
+      };
+    }
+    roundId = seatingRound.id;
+  }
+
+  const url = `https://api.admin.carde.io/api/v2/organize/tournament-rounds/${roundId}/matches-list/?round_id=${roundId}&avoid_cache=true&page=1&page_size=3000`;
+  const response = await get(url);
+  if (!response.ok) {
+    return {
+      value: [],
+      message: `Error fetching data: ${response.statusText}`,
+      errorCount: 1,
+    };
+  }
+  const { results: matches } = await response.json();
+
+  const result = matches
+    .map((match: any) => {
+      if (match.table_number < 0) return;
+      const player1 = match?.player_match_relationships?.[0];
+      const player2 = match?.player_match_relationships?.[1];
+      return {
+        tableNumber: match.table_number,
+        playerName1: player1?.player
+          ? `${player1.player.last_name}, ${player1.player.first_name}`
+          : null,
+        playerGameId1: player1?.player?.id || null,
+        playerName2: player2?.player
+          ? `${player2.player.last_name}, ${player2.player.first_name}`
+          : null,
+        playerGameId2: player2?.player?.id || null,
+      };
+    })
+    .filter((m: any) => m !== undefined);
+
+  return {
+    value: result,
+    message: `Copied ${result.length} tables to clipboard`,
+    errorCount: 0,
+  };
+}
+
 async function extractPlayersCarde(token) {
   const [, eventId] = window.location.pathname.match(/\/events\/(\d+)/) || [];
   const url = `https://api.admin.carde.io/api/v2/organize/events/${eventId}/registrations-slim?avoid_cache=true&page=1&include_deaths=true&page_size=5000`;
@@ -553,6 +736,9 @@ function exportHeroes() {
 <style scoped>
 .button {
   @apply block bg-purple-500 text-white font-bold py-2 px-4 rounded hover:bg-purple-700 active:bg-transparent active:border-purple-500 active:text-purple-500 border border-transparent;
+}
+.button-secondary {
+  @apply block bg-white text-purple-500 font-bold py-2 px-4 rounded border border-purple-500 hover:bg-purple-50;
 }
 .loader {
   animation: rotate 2s infinite;
