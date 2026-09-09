@@ -130,10 +130,16 @@
           placeholder="Search a player"
           class="w-[260px] p-1 mt-2 text-sm border rounded"
         />
-        <ul class="mt-2 w-[260px] max-h-[240px] overflow-y-auto">
+        <ul
+          class="mt-2 w-[260px] max-h-[240px] overflow-y-auto border border-gray-200 rounded"
+        >
           <li v-for="player in filteredHistoryPlayers" :key="player.id">
             <button
-              class="w-full px-2 py-1 text-sm text-left rounded hover:bg-purple-100"
+              class="w-full px-2 py-1 text-sm text-left hover:bg-purple-100"
+              :class="{
+                'bg-purple-100 text-purple-700 font-bold':
+                  String(player.id) === String(selectedHistoryId),
+              }"
               @click="selectHistoryPlayer(player)"
             >
               {{ player.name }}
@@ -147,7 +153,12 @@
           </li>
         </ul>
       </template>
-      <p v-if="message" class="mt-2 text-sm text-center">{{ message }}</p>
+      <p
+        v-if="message"
+        class="w-[260px] px-2 py-1 mt-3 text-sm font-bold text-center rounded text-purple-700 bg-purple-100"
+      >
+        {{ message }}
+      </p>
       <button
         class="block mt-3 ml-auto text-xs text-purple-500 underline hover:text-purple-700"
         @click="tab = 'coverage'"
@@ -200,6 +211,7 @@ export default defineComponent({
       historyPlayers: ref([]),
       historyMatches: ref([]),
       historySearch: ref(""),
+      selectedHistoryId: ref(null),
       metaState: ref(""),
       metaTsv: ref(""),
       metaCount: ref(0),
@@ -319,6 +331,7 @@ export default defineComponent({
       this.tab = "history";
       this.message = "";
       this.historySearch = "";
+      this.selectedHistoryId = null;
       this.historyState = "loading";
       let [tab] = await chrome.tabs.query({
         active: true,
@@ -359,6 +372,7 @@ export default defineComponent({
       navigator.clipboard.writeText(
         buildHistoryTsv(player, this.historyMatches)
       );
+      this.selectedHistoryId = player.id;
       this.message = `Copied ${player.name} to clipboard`;
     },
     async extractCardePlayers() {
@@ -669,9 +683,9 @@ async function fetchCardeHistory(token) {
       matches.push({
         order,
         round: round.number,
-        // Carde marks matches without a physical table (byes) with a negative number. The other
-        // extractions drop those rows; a history must keep them, or the round goes missing.
-        tableNumber: match.table_number < 0 ? "" : match.table_number,
+        // A match without a physical table (a bye) comes back as table 0, sometimes negative.
+        // The other extractions drop those rows; a history keeps them, or the round goes missing.
+        tableNumber: match.table_number > 0 ? match.table_number : "",
         isComplete: match.status === "COMPLETE",
         winnerId: match.winning_player_id ?? null,
         seats,
