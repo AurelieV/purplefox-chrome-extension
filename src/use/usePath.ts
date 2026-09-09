@@ -75,5 +75,12 @@ export function usePath() {
             }
             return false;
         }),
+        // Like the seating, the history walks every round of the event by itself.
+        canExtractHistory: computed(() => {
+            if (currentSoftware.value === "carde") {
+                return /\/events\/\d+/.test(currentUrl.value);
+            }
+            return false;
+        }),
     };
 }

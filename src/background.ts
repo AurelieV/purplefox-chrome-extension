@@ -1,42 +1,11 @@
 import { fetchLorcanaDecksCarde, buildMetaTsv, getCardInk } from "@/lorcanaMeta";
 
-let TOURNAMENT_NAMES = {};
-
 // Warm up the Lorcana card cache (lorcana-api.com) on SW startup and on install,
 // so it is ready before the first extraction.
 getCardInk().catch(() => {});
 chrome.runtime.onInstalled.addListener(() => {
   getCardInk().catch(() => {});
 });
-
-chrome.storage.local.get("TOURNAMENT_NAMES", function (result) {
-  TOURNAMENT_NAMES = result || {};
-});
-
-chrome.webNavigation.onCompleted.addListener(
-  ({ url, tabId }) => {
-    const isResult = url.includes("/report");
-    const isMain = url.includes("/run") && !isResult;
-    const [, id] = url.match(/.*\/gem\/(\d+).*/) || [];
-
-    if (isMain) {
-      chrome.scripting.executeScript(
-        {
-          target: { tabId },
-          function: getTournamentName,
-        },
-        (results) => {
-          const { result } = results[0];
-          if (result) {
-            TOURNAMENT_NAMES[id] = result;
-            chrome.storage.local.set({ TOURNAMENT_NAMES });
-          }
-        }
-      );
-    }
-  },
-  { url: [{ hostContains: "gem.fabtcg.com" }] }
-);
 
 chrome.webNavigation.onCompleted.addListener(
   ({ url, tabId }) => {
@@ -60,10 +29,6 @@ chrome.webNavigation.onCompleted.addListener(
   },
   { url: [{ hostContains: "carde.io" }] }
 );
-
-function getTournamentName() {
-  return document.querySelector("h1").innerText;
-}
 
 // Lorcana meta extraction: orchestrated by the service worker (lifetime
 // independent of the popup), the fetch runs in the page via executeScript, the
