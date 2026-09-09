@@ -582,66 +582,43 @@ async function fetchCardeHistory(token) {
   }
 
   // Carde exposes no readable list of rounds: every flat route 404s, and both events/{id}/ and
-  // events/{id}/tournament-phases/ answer 405 to a GET. The round navigation in the page is the
-  // only source, and it carries what is needed: the id in the link, the round in its label.
+  // events/{id}/tournament-phases/ answer 405 to a GET. The page holds a single round link (the
+  // Pairings tab), but Carde renders the round list server-side, so the RSC payload embedded in
+  // the page carries every round object in full. That is the source.
   const base = "https://api.admin.carde.io/api/v2/organize";
-  const links = Array.from(
-    document.querySelectorAll('a[href*="/pairings/round/"]')
-  );
 
+  // The payload sits inside JS string literals, so its quotes are backslash-escaped. Collapsing
+  // any run of backslashes before a quote handles both single and double escaping.
+  const html = document.documentElement.innerHTML.replace(/\\+"/g, '"');
+  // A round has only scalar fields, so it never contains a nested object: excluding braces is
+  // enough to capture exactly one round and hand it to JSON.parse.
+  const rounds = [];
   const seen = {};
-  const pageRounds = [];
-  links.forEach((link: any) => {
-    const [, id] =
-      (link.getAttribute("href") || "").match(/\/pairings\/round\/(\d+)/) || [];
-    if (!id || seen[id]) return;
-    seen[id] = true;
-    pageRounds.push({ id, label: (link.textContent || "").trim() });
+  (html.match(/\{[^{}]*"round_number":[^{}]*\}/g) || []).forEach((raw) => {
+    let round;
+    try {
+      round = JSON.parse(raw);
+    } catch {
+      return;
+    }
+    if (!round || !round.id || seen[round.id]) return;
+    seen[round.id] = true;
+    // Those rounds hold seatings, not matches.
+    if (SEATING_ROUND_TYPES.includes(round.round_type)) return;
+    if (round.pairings_status !== "GENERATED") return;
+    rounds.push({ id: round.id, number: round.round_number });
   });
-
-  // The round being displayed is usually rendered as plain text rather than a link, so it would
-  // otherwise be the one round missing from its own history.
-  const [, currentId] =
-    window.location.pathname.match(/\/pairings\/round\/(\d+)/) || [];
-  if (currentId && !seen[currentId]) {
-    pageRounds.push({ id: currentId, label: "" });
-  }
-
-  if (pageRounds.length === 0) {
-    return {
-      value: null,
-      message:
-        "No round found in this page. Open the pairings of any round and retry.",
-      errorCount: 1,
-    };
-  }
 
   // Ids are handed out in creation order, so ascending id is play order — across phases too,
   // which the round numbers alone would not give (a top cut restarts at 1).
-  pageRounds.sort((a: any, b: any) => Number(a.id) - Number(b.id));
-
-  const SEATING_LABEL = /player\s*meeting|seating/i;
-  // Only "Round 3" or "3" is a round number. Matching any digit would turn a "Top 8" label into
-  // round 8, so anything else is kept as written — which reads better in the graphic anyway.
-  const ROUND_LABEL = /^\s*(?:round\s*)?(\d+)\s*$/i;
-  const rounds = [];
-  pageRounds.forEach(({ id, label }: any) => {
-    if (SEATING_LABEL.test(label)) return;
-    const [, labelNumber] = label.match(ROUND_LABEL) || [];
-    rounds.push({
-      id,
-      number: labelNumber ? Number(labelNumber) : label || rounds.length + 1,
-    });
-  });
-  // Deliberately not re-sorted on the round number: the ascending id order set above is the real
-  // play order, and a top cut restarting at 1 would jump ahead of the last swiss rounds.
-  const labels = pageRounds.map((round: any) => round.label || "?").join(", ");
-  const source = `${rounds.length} of ${pageRounds.length} rounds in the page [${labels}]`;
+  rounds.sort((a: any, b: any) => Number(a.id) - Number(b.id));
+  const source = `${rounds.length} rounds in the page payload`;
 
   if (rounds.length === 0) {
     return {
       value: null,
-      message: "No paired round on this event",
+      message:
+        "No paired round found in this page. Open the pairings of a round and retry.",
       errorCount: 1,
     };
   }
