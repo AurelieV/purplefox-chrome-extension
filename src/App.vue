@@ -73,6 +73,9 @@
       <div v-if="canExtractHistory" class="flex justify-center mt-2">
         <button class="button" @click="openHistory">Player history</button>
       </div>
+      <div v-if="canExtractDecklist" class="flex justify-center mt-2">
+        <button class="button" @click="openDecklist">Decklist</button>
+      </div>
       <div
         v-if="metaState === 'loading'"
         class="flex flex-col items-center mt-2"
@@ -113,6 +116,89 @@
         </div>
       </div>
       <p v-if="message" class="mt-2 text-sm text-center">{{ message }}</p>
+    </template>
+    <template v-if="tab === 'decklist'">
+      <div class="flex items-center gap-1">
+        <button
+          class="p-1 rounded text-purple-500 hover:bg-purple-100"
+          title="Back to coverage"
+          @click="tab = 'coverage'"
+        >
+          <svg
+            viewBox="0 0 24 24"
+            class="w-4 h-4"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <path d="M15 18l-6-6 6-6" />
+          </svg>
+        </button>
+        <span class="text-sm text-gray-600">Pick a player</span>
+      </div>
+      <!-- Fixed height: the popup must not resize as the list filters or a message appears. -->
+      <div class="h-[248px] mt-2">
+        <div
+          v-if="decklistState === 'loading'"
+          class="flex flex-col items-center justify-center h-full"
+        >
+          <div class="loader"></div>
+          <p class="mt-2 text-sm text-center text-gray-600">
+            Reading the registrations…
+          </p>
+        </div>
+        <template v-else-if="decklistState === 'ready'">
+          <input
+            v-model="decklistSearch"
+            type="text"
+            placeholder="Search a player"
+            class="w-full p-1 text-sm border rounded"
+            @input="decklistSuccess = ''"
+          />
+          <ul
+            class="h-[210px] mt-2 overflow-y-auto border border-gray-200 rounded"
+          >
+            <li v-for="player in filteredDecklistPlayers" :key="player.id">
+              <button
+                class="w-full px-2 py-1 text-sm text-left hover:bg-purple-100 disabled:opacity-50"
+                :class="{
+                  'bg-purple-100 text-purple-700 font-bold':
+                    String(player.id) === String(selectedDecklistId),
+                }"
+                :disabled="isCopyingDecklist"
+                @click="selectDecklistPlayer(player)"
+              >
+                {{ player.name }}
+              </button>
+            </li>
+            <li
+              v-if="filteredDecklistPlayers.length === 0"
+              class="px-2 py-1 text-sm text-gray-500"
+            >
+              No player found
+            </li>
+          </ul>
+        </template>
+      </div>
+      <!-- One slot, two kinds of message: the green confirmation wins over the status line, so
+           they can never be mistaken for each other or for a row of the list. -->
+      <div class="h-[42px] mt-2 overflow-hidden">
+        <p
+          v-if="decklistSuccess"
+          class="px-2 py-1 text-sm font-bold text-center text-green-700 border border-green-300 rounded bg-green-50"
+        >
+          {{ decklistSuccess }}
+        </p>
+        <p
+          v-else-if="decklistInfo"
+          class="px-2 text-xs text-center"
+          :class="decklistError ? 'text-red-600' : 'text-gray-500'"
+        >
+          {{ decklistInfo }}
+        </p>
+      </div>
     </template>
     <template v-if="tab === 'history'">
       <div class="flex items-center gap-1">
@@ -204,6 +290,12 @@
 import "./style.css";
 import { defineComponent, ref } from "vue";
 import { usePath } from "@/use/usePath";
+import {
+  fetchCardeRegistrations,
+  fetchCardeDeck,
+  buildDecklistTsv,
+  getCardIndex,
+} from "@/lorcanaMeta";
 
 export default defineComponent({
   name: "App",
@@ -216,6 +308,7 @@ export default defineComponent({
       canExtractMeta,
       canExtractSeating,
       canExtractHistory,
+      canExtractDecklist,
       currentEventId,
     } = usePath();
 
@@ -233,6 +326,7 @@ export default defineComponent({
       canExtractMeta,
       canExtractSeating,
       canExtractHistory,
+      canExtractDecklist,
       currentEventId,
       tab: ref("main"),
       message: ref(""),
@@ -247,6 +341,17 @@ export default defineComponent({
       historyInfo: ref(""),
       historyError: ref(false),
       historySuccess: ref(""),
+      decklistState: ref(""),
+      decklistPlayers: ref([]),
+      decklistSearch: ref(""),
+      selectedDecklistId: ref(null),
+      decklistInfo: ref(""),
+      decklistError: ref(false),
+      decklistSuccess: ref(""),
+      // The deck itself is only fetched on click, so unlike the history a pick is not instant.
+      isCopyingDecklist: ref(false),
+      // Fetched once when the picker opens, then reused for every player picked.
+      cardIndex: ref(null),
       metaState: ref(""),
       metaTsv: ref(""),
       metaCount: ref(0),
@@ -414,6 +519,112 @@ export default defineComponent({
       this.selectedHistoryId = player.id;
       this.historySuccess = `Copied ${player.name}`;
     },
+    // Only the registrations are read here — one request. The deck of the player picked is
+    // fetched on click, which is what keeps this off the minute-long path the meta takes.
+    async openDecklist() {
+      this.tab = "decklist";
+      this.decklistSearch = "";
+      this.selectedDecklistId = null;
+      this.decklistInfo = "";
+      this.decklistError = false;
+      this.decklistSuccess = "";
+      this.decklistState = "loading";
+      let [tab] = await chrome.tabs.query({
+        active: true,
+        currentWindow: true,
+      });
+      if (!tab) {
+        this.decklistState = "";
+        return;
+      }
+      // Warm the card index while the registrations load: the TSV needs it on the first click.
+      this.loadCardIndex().catch(() => {});
+      chrome.scripting.executeScript(
+        {
+          target: { tabId: tab.id as number },
+          function: fetchCardeRegistrations,
+          args: [this.token ?? ""],
+        },
+        (results: any) => {
+          const result = results?.[0]?.result;
+          this.decklistError = true;
+          // Without this the popup would stay stuck on the loader.
+          if (!result) {
+            this.decklistState = "";
+            this.decklistInfo =
+              chrome.runtime.lastError?.message || "Extraction failed";
+            return;
+          }
+          if (result.errorCount !== 0) {
+            this.decklistState = "";
+            this.decklistInfo = result.message;
+            return;
+          }
+          this.decklistPlayers = result.value.players;
+          this.decklistState = "ready";
+          this.decklistError = false;
+          this.decklistInfo = result.message;
+        }
+      );
+    },
+    // Asked of the service worker first, since it warms this on startup and usually answers from
+    // storage with no network at all. But a worker can be asleep, restarting, or — after an
+    // unpacked reload — still be the previous build with no handler for this, and then the message
+    // goes unanswered. That is not a reason to fail: the popup can do the same job against the same
+    // cache, so it just does it.
+    async loadCardIndex() {
+      if (this.cardIndex) return this.cardIndex;
+      try {
+        const response = await chrome.runtime.sendMessage({ action: "getCardIndex" });
+        if (response?.index) {
+          this.cardIndex = response.index;
+          return this.cardIndex;
+        }
+      } catch {
+        // No listener on the other end; fall through.
+      }
+      this.cardIndex = await getCardIndex();
+      return this.cardIndex;
+    },
+    async selectDecklistPlayer(player) {
+      this.isCopyingDecklist = true;
+      this.decklistSuccess = "";
+      this.decklistError = false;
+      this.decklistInfo = `Fetching ${player.name}'s deck…`;
+      try {
+        // The card data is what turns names into a graphic, so a missing index is a hard stop
+        // rather than a TSV with four empty columns.
+        await this.loadCardIndex();
+        let [tab] = await chrome.tabs.query({
+          active: true,
+          currentWindow: true,
+        });
+        if (!tab) throw new Error("No active tab");
+        const results: any = await chrome.scripting.executeScript({
+          target: { tabId: tab.id as number },
+          function: fetchCardeDeck,
+          args: [this.token ?? "", player.deckId],
+        });
+        const result = results?.[0]?.result;
+        if (!result) {
+          throw new Error(
+            chrome.runtime.lastError?.message || "Extraction failed"
+          );
+        }
+        if (result.errorCount !== 0) throw new Error(result.message);
+        await navigator.clipboard.writeText(
+          buildDecklistTsv(result.value.cards, this.cardIndex)
+        );
+        this.selectedDecklistId = player.id;
+        this.decklistSuccess = `Copied ${player.name}`;
+        this.decklistInfo = result.message;
+      } catch (e: any) {
+        this.decklistError = true;
+        this.decklistInfo = e?.message || "Extraction failed";
+      } finally {
+        this.isCopyingDecklist = false;
+      }
+    },
     async extractCardePlayers() {
       this.isLoading = true;
       let [tab] = await chrome.tabs.query({
@@ -506,13 +717,17 @@ export default defineComponent({
     },
   },
   computed: {
-    // Both coverage extractions are Carde-only, so the tab has nothing to offer anywhere else.
+    // Every coverage extraction is Carde-only, so the tab has nothing to offer anywhere else.
     hasCoverageActions() {
-      return this.canExtractMeta || this.canExtractHistory;
+      return this.canExtractMeta || this.canExtractHistory || this.canExtractDecklist;
     },
-    // The player picker is a step inside the coverage tab, so it keeps that tab highlighted.
+    // The player pickers are steps inside the coverage tab, so they keep that tab highlighted.
     isCoverageTab() {
-      return this.tab === "coverage" || this.tab === "history";
+      return (
+        this.tab === "coverage" ||
+        this.tab === "history" ||
+        this.tab === "decklist"
+      );
     },
     // The meta extraction outlives the popup, so the main tab has to hint the result is ready:
     // it is no longer displayed there.
@@ -525,6 +740,13 @@ export default defineComponent({
       const search = normalize(this.historySearch).trim();
       if (!search) return this.historyPlayers;
       return this.historyPlayers.filter((player) =>
+        normalize(player.name).includes(search)
+      );
+    },
+    filteredDecklistPlayers() {
+      const search = normalize(this.decklistSearch).trim();
+      if (!search) return this.decklistPlayers;
+      return this.decklistPlayers.filter((player) =>
         normalize(player.name).includes(search)
       );
     },

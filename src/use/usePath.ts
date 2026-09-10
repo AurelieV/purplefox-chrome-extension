@@ -82,5 +82,12 @@ export function usePath() {
             }
             return false;
         }),
+        // Reads the registrations of the event, so any event page works.
+        canExtractDecklist: computed(() => {
+            if (currentSoftware.value === "carde") {
+                return /\/events\/\d+/.test(currentUrl.value);
+            }
+            return false;
+        }),
     };
 }
