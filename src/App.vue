@@ -1,5 +1,19 @@
 <template>
-  <div class="w-max bg-white text-md px-2 py-3 min-w-[200px]">
+  <!-- Fixed width so the popup does not jump between tabs or as messages come and go. -->
+  <div class="w-[320px] bg-white text-md">
+    <div class="flex border-b border-gray-200">
+      <button class="tab" :class="{ '-active': tab === 'main' }" @click="tab = 'main'">
+        Actions
+      </button>
+      <button
+        class="tab"
+        :class="{ '-active': isCoverageTab }"
+        @click="tab = 'coverage'"
+      >
+        Coverage{{ hasMetaWaiting ? " •" : "" }}
+      </button>
+    </div>
+    <div class="px-2 py-3">
     <template v-if="tab === 'main'">
       <p class="text-center" v-if="currentSoftware">
         Currently detecting
@@ -15,13 +29,9 @@
           Extract players
         </button>
       </div>
-      <div v-if="canExtractMeta" class="flex justify-center mt-2">
-        <button
-          class="button"
-          @click="extractLorcanaMeta"
-          :disabled="isLoading"
-        >
-          Extract meta
+      <div v-if="canExtractSeating" class="flex justify-center mt-2">
+        <button class="button" @click="extractSeating" :disabled="isLoading">
+          Extract seating
         </button>
       </div>
       <div v-if="canExtractHeroes" class="flex justify-center mt-2">
@@ -45,13 +55,24 @@
           currentSoftware !== 'carde' &&
           !canExtractHeroes &&
           !canExtractResults &&
-          !canExtractStandings &&
-          !canExtractMeta
+          !canExtractStandings
         "
       >
         No action possible on this page
       </p>
       <div v-if="isLoading" class="loader"></div>
+      <p v-if="message" class="mt-2">{{ message }}</p>
+    </template>
+    <template v-if="tab === 'coverage'">
+      <p v-if="!hasCoverageActions" class="text-sm text-center text-gray-600">
+        Open a Carde event page to use these.
+      </p>
+      <div v-if="canExtractMeta" class="flex justify-center">
+        <button class="button" @click="extractLorcanaMeta">Extract meta</button>
+      </div>
+      <div v-if="canExtractHistory" class="flex justify-center mt-2">
+        <button class="button" @click="openHistory">Player history</button>
+      </div>
       <div
         v-if="metaState === 'loading'"
         class="flex flex-col items-center mt-2"
@@ -63,64 +84,139 @@
         </p>
       </div>
       <div v-else-if="metaState === 'done' && metaTsv" class="mt-2">
-        <button class="button" @click="copyMeta">
-          Copy meta ({{ metaCount }})
-        </button>
-        <p v-if="metaTimeLabel" class="mt-1 text-xs text-center text-gray-500">
-          Extracted at {{ metaTimeLabel }}
-        </p>
-        <textarea
-          readonly
-          :value="metaTsv"
-          rows="3"
-          class="w-full p-1 mt-1 text-xs border rounded"
-        ></textarea>
+        <template v-if="isMetaForCurrentEvent">
+          <div class="flex justify-center gap-2">
+            <button class="button" @click="copyMeta">
+              Copy meta ({{ metaCount }})
+            </button>
+            <button class="button-secondary" @click="dismissMeta">
+              Dismiss
+            </button>
+          </div>
+          <p v-if="metaTimeLabel" class="mt-1 text-xs text-center text-gray-500">
+            Extracted at {{ metaTimeLabel }}
+          </p>
+          <textarea
+            readonly
+            :value="metaTsv"
+            rows="3"
+            class="w-full p-1 mt-1 text-xs border rounded"
+          ></textarea>
+        </template>
+        <div v-else class="flex flex-col items-center">
+          <p class="text-sm text-center text-gray-600">
+            A meta extraction from another event is still stored.
+          </p>
+          <button class="mt-2 button-secondary" @click="dismissMeta">
+            Dismiss
+          </button>
+        </div>
       </div>
-      <p v-if="message" class="mt-2">{{ message }}</p>
-      <button
-        class="block mt-3 ml-auto text-xs text-purple-500 underline hover:text-purple-700"
-        @click="tab = 'settings'"
-      >
-        Settings
-      </button>
+      <p v-if="message" class="mt-2 text-sm text-center">{{ message }}</p>
     </template>
-    <template v-if="tab === 'settings'">
-      Currently {{ tournamentsCount }} tournaments are in memory.
-      <button
-        v-if="tournamentsCount !== 0"
-        class="mt-2 button"
-        @click="clearMemory"
-      >
-        Clear
-      </button>
-      <div>
+    <template v-if="tab === 'history'">
+      <div class="flex items-center gap-1">
         <button
-          class="block mt-3 ml-auto text-xs text-purple-500 underline hover:text-purple-700"
-          @click="tab = 'main'"
+          class="p-1 rounded text-purple-500 hover:bg-purple-100"
+          title="Back to coverage"
+          @click="tab = 'coverage'"
         >
-          Back
+          <svg
+            viewBox="0 0 24 24"
+            class="w-4 h-4"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <path d="M15 18l-6-6 6-6" />
+          </svg>
         </button>
+        <span class="text-sm text-gray-600">Pick a player</span>
+      </div>
+      <!-- Fixed height: the popup must not resize as the list filters or a message appears. -->
+      <div class="h-[248px] mt-2">
+        <div
+          v-if="historyState === 'loading'"
+          class="flex flex-col items-center justify-center h-full"
+        >
+          <div class="loader"></div>
+          <p class="mt-2 text-sm text-center text-gray-600">
+            Reading every round of the event…
+          </p>
+        </div>
+        <template v-else-if="historyState === 'ready'">
+          <input
+            v-model="historySearch"
+            type="text"
+            placeholder="Search a player"
+            class="w-full p-1 text-sm border rounded"
+            @input="historySuccess = ''"
+          />
+          <ul
+            class="h-[210px] mt-2 overflow-y-auto border border-gray-200 rounded"
+          >
+            <li v-for="player in filteredHistoryPlayers" :key="player.id">
+              <button
+                class="w-full px-2 py-1 text-sm text-left hover:bg-purple-100"
+                :class="{
+                  'bg-purple-100 text-purple-700 font-bold':
+                    String(player.id) === String(selectedHistoryId),
+                }"
+                @click="selectHistoryPlayer(player)"
+              >
+                {{ player.name }}
+              </button>
+            </li>
+            <li
+              v-if="filteredHistoryPlayers.length === 0"
+              class="px-2 py-1 text-sm text-gray-500"
+            >
+              No player found
+            </li>
+          </ul>
+        </template>
+      </div>
+      <!-- One slot, two kinds of message: the green confirmation wins over the status line, so
+           they can never be mistaken for each other or for a row of the list. -->
+      <div class="h-[42px] mt-2 overflow-hidden">
+        <p
+          v-if="historySuccess"
+          class="px-2 py-1 text-sm font-bold text-center text-green-700 border border-green-300 rounded bg-green-50"
+        >
+          {{ historySuccess }}
+        </p>
+        <p
+          v-else-if="historyInfo"
+          class="px-2 text-xs text-center"
+          :class="historyError ? 'text-red-600' : 'text-gray-500'"
+        >
+          {{ historyInfo }}
+        </p>
       </div>
     </template>
+    </div>
   </div>
 </template>
 
 <script lang="ts">
 import "./style.css";
 import { defineComponent, ref } from "vue";
-import { useTournaments } from "@/use/useTournaments";
 import { usePath } from "@/use/usePath";
 
 export default defineComponent({
   name: "App",
   setup() {
-    const { tournamentsCount, clearMemory } = useTournaments();
     const {
       currentSoftware,
       canExtractResults,
       canExtractHeroes,
       canExtractStandings,
       canExtractMeta,
+      canExtractSeating,
+      canExtractHistory,
+      currentEventId,
     } = usePath();
 
     const token = ref("");
@@ -131,19 +227,31 @@ export default defineComponent({
 
     return {
       currentSoftware,
-      tournamentsCount,
-      clearMemory,
       canExtractResults,
       canExtractHeroes,
       canExtractStandings,
       canExtractMeta,
+      canExtractSeating,
+      canExtractHistory,
+      currentEventId,
       tab: ref("main"),
       message: ref(""),
       isLoading: ref(false),
+      historyState: ref(""),
+      historyPlayers: ref([]),
+      historyMatches: ref([]),
+      historySearch: ref(""),
+      selectedHistoryId: ref(null),
+      // Kept apart from `message`, which the other extractions share: mixing the two made a copy
+      // confirmation and a status line land in the same spot looking alike.
+      historyInfo: ref(""),
+      historyError: ref(false),
+      historySuccess: ref(""),
       metaState: ref(""),
       metaTsv: ref(""),
       metaCount: ref(0),
       metaAt: ref(0),
+      metaEventId: ref(null),
       token,
     };
   },
@@ -222,6 +330,90 @@ export default defineComponent({
         }
       );
     },
+    async extractSeating() {
+      this.isLoading = true;
+      let [tab] = await chrome.tabs.query({
+        active: true,
+        currentWindow: true,
+      });
+      if (!tab) {
+        this.isLoading = false;
+        return;
+      }
+      chrome.scripting.executeScript(
+        {
+          target: { tabId: tab.id as number },
+          function: extractSeatingCarde,
+          args: [this.token ?? ""],
+        },
+        (results: any) => {
+          const { result } = results[0];
+          // Nothing usable to copy when the round could not be resolved.
+          if (result.errorCount === 0) {
+            navigator.clipboard.writeText(JSON.stringify(result.value));
+            setTimeout(() => {
+              this.message = "";
+            }, 2000);
+          }
+          this.message = result.message;
+          this.isLoading = false;
+        }
+      );
+    },
+    // Walking every round is a handful of sequential requests, so it stays in the popup (like
+    // the seating) rather than going through the service worker as the meta extraction does.
+    async openHistory() {
+      this.tab = "history";
+      this.historySearch = "";
+      this.selectedHistoryId = null;
+      this.historyInfo = "";
+      this.historyError = false;
+      this.historySuccess = "";
+      this.historyState = "loading";
+      let [tab] = await chrome.tabs.query({
+        active: true,
+        currentWindow: true,
+      });
+      if (!tab) {
+        this.historyState = "";
+        return;
+      }
+      chrome.scripting.executeScript(
+        {
+          target: { tabId: tab.id as number },
+          function: fetchCardeHistory,
+          args: [this.token ?? ""],
+        },
+        (results: any) => {
+          const result = results?.[0]?.result;
+          this.historyError = true;
+          // Without this the popup would stay stuck on the loader.
+          if (!result) {
+            this.historyState = "";
+            this.historyInfo =
+              chrome.runtime.lastError?.message || "Extraction failed";
+            return;
+          }
+          if (result.errorCount !== 0) {
+            this.historyState = "";
+            this.historyInfo = result.message;
+            return;
+          }
+          this.historyPlayers = result.value.players;
+          this.historyMatches = result.value.matches;
+          this.historyState = "ready";
+          this.historyError = false;
+          this.historyInfo = result.message;
+        }
+      );
+    },
+    selectHistoryPlayer(player) {
+      navigator.clipboard.writeText(
+        buildHistoryTsv(player, this.historyMatches)
+      );
+      this.selectedHistoryId = player.id;
+      this.historySuccess = `Copied ${player.name}`;
+    },
     async extractCardePlayers() {
       this.isLoading = true;
       let [tab] = await chrome.tabs.query({
@@ -276,6 +468,15 @@ export default defineComponent({
         this.message = "Copy failed — click inside the popup, then retry";
       }
     },
+    dismissMeta() {
+      chrome.storage.local.remove(["metaResult", "metaStatus"]);
+      this.metaState = "";
+      this.metaTsv = "";
+      this.metaCount = 0;
+      this.metaAt = 0;
+      this.metaEventId = null;
+      this.message = "";
+    },
     loadMetaFromStorage() {
       chrome.storage.local.get(
         ["metaStatus", "metaResult"],
@@ -292,12 +493,47 @@ export default defineComponent({
             this.metaTsv = metaResult.tsv || "";
             this.metaCount = metaResult.count || 0;
             this.metaAt = metaResult.at || 0;
+            this.metaEventId = metaResult.eventId ?? null;
+          } else {
+            // Dismissed or never extracted: without this the refs keep the last result.
+            this.metaTsv = "";
+            this.metaCount = 0;
+            this.metaAt = 0;
+            this.metaEventId = null;
           }
         }
       );
     },
   },
   computed: {
+    // Both coverage extractions are Carde-only, so the tab has nothing to offer anywhere else.
+    hasCoverageActions() {
+      return this.canExtractMeta || this.canExtractHistory;
+    },
+    // The player picker is a step inside the coverage tab, so it keeps that tab highlighted.
+    isCoverageTab() {
+      return this.tab === "coverage" || this.tab === "history";
+    },
+    // The meta extraction outlives the popup, so the main tab has to hint the result is ready:
+    // it is no longer displayed there.
+    hasMetaWaiting() {
+      return (
+        this.metaState === "done" && !!this.metaTsv && this.isMetaForCurrentEvent
+      );
+    },
+    filteredHistoryPlayers() {
+      const search = normalize(this.historySearch).trim();
+      if (!search) return this.historyPlayers;
+      return this.historyPlayers.filter((player) =>
+        normalize(player.name).includes(search)
+      );
+    },
+    // The stored result outlives the event it was extracted from, so only offer it on that
+    // event. When either id is unknown there is nothing to compare: keep showing it.
+    isMetaForCurrentEvent() {
+      if (!this.metaEventId || !this.currentEventId) return true;
+      return String(this.metaEventId) === String(this.currentEventId);
+    },
     metaTimeLabel() {
       return this.metaAt ? new Date(this.metaAt).toLocaleTimeString() : "";
     },
@@ -312,6 +548,203 @@ export default defineComponent({
     });
   },
 });
+
+// Accent-insensitive, so "Herve" finds "Hervé".
+function normalize(str) {
+  return (str || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase();
+}
+
+const HISTORY_HEADER = [
+  "Player",
+  "Round",
+  "Table",
+  "Opponent",
+  "Opponent ID",
+  "Pseudo",
+  "Deck",
+  "Result",
+  "Score",
+].join("\t");
+
+// The Pseudo and Deck columns are emitted empty on purpose: PurpleFox resolves both from the
+// opponent id on paste. Filling them by hand in the sheet overrides whatever PurpleFox knows,
+// which is the way out when an opponent is unknown there or has nothing imported.
+function buildHistoryTsv(player, matches) {
+  const isPlayer = (seat) => seat && String(seat.id) === String(player.id);
+
+  const rows = matches
+    .filter((match) => match.seats.some(isPlayer))
+    .sort((a, b) => a.order - b.order)
+    .map((match) => {
+      const mine = match.seats.filter(isPlayer)[0];
+      const opponent = match.seats.filter((seat) => seat && !isPlayer(seat))[0];
+      let result = "";
+      if (!opponent) {
+        result = "BYE";
+      } else if (match.isComplete) {
+        result =
+          String(match.winnerId) === String(player.id)
+            ? "W"
+            : String(match.winnerId) === String(opponent.id)
+            ? "L"
+            : "D";
+      }
+      const hasScore =
+        opponent && mine?.score !== null && opponent.score !== null;
+      return [
+        player.name,
+        match.round,
+        match.tableNumber,
+        opponent?.name ?? "",
+        opponent?.id ?? "",
+        "",
+        "",
+        result,
+        hasScore ? `${mine.score} - ${opponent.score}` : "",
+      ].join("\t");
+    });
+
+  return [HISTORY_HEADER, ...rows].join("\n");
+}
+
+// Injected into the carde.io page: reads every paired round of the event and returns both the
+// matches and the players met, so the popup can offer a picker without a second request.
+// IMPORTANT: self-contained — must not reference any module variable.
+async function fetchCardeHistory(token) {
+  // Same exclusion as the seating extraction: those rounds hold seatings, not matches.
+  const SEATING_ROUND_TYPES = ["PLAYER_MEETING", "RANDOM_PLAYER_MEETING"];
+  const get = (url) =>
+    fetch(url, {
+      method: "GET",
+      headers: {
+        Authorization: `Token ${token}`,
+      },
+      credentials: "include",
+    });
+
+  const [, eventId] = window.location.pathname.match(/\/events\/(\d+)/) || [];
+  if (!eventId) {
+    return {
+      value: null,
+      message: "Open an event page on Carde first",
+      errorCount: 1,
+    };
+  }
+
+  // Carde exposes no readable list of rounds: every flat route 404s, and both events/{id}/ and
+  // events/{id}/tournament-phases/ answer 405 to a GET. The page holds a single round link (the
+  // Pairings tab), but Carde renders the round list server-side, so the RSC payload embedded in
+  // the page carries every round object in full. That is the source.
+
+  // The payload sits inside JS string literals, so its quotes are backslash-escaped. Collapsing
+  // any run of backslashes before a quote handles both single and double escaping.
+  const html = document.documentElement.innerHTML.replace(/\\+"/g, '"');
+  // A round has only scalar fields, so it never contains a nested object: excluding braces is
+  // enough to capture exactly one round and hand it to JSON.parse.
+  const rounds = [];
+  const seen = {};
+  (html.match(/\{[^{}]*"round_number":[^{}]*\}/g) || []).forEach((raw) => {
+    let round;
+    try {
+      round = JSON.parse(raw);
+    } catch {
+      return;
+    }
+    if (!round || !round.id || seen[round.id]) return;
+    seen[round.id] = true;
+    // Those rounds hold seatings, not matches.
+    if (SEATING_ROUND_TYPES.includes(round.round_type)) return;
+    if (round.pairings_status !== "GENERATED") return;
+    rounds.push({ id: round.id, number: round.round_number });
+  });
+
+  // Ids are handed out in creation order, so ascending id is play order — across phases too,
+  // which the round numbers alone would not give (a top cut restarts at 1).
+  rounds.sort((a: any, b: any) => Number(a.id) - Number(b.id));
+  const source = `${rounds.length} rounds`;
+
+  if (rounds.length === 0) {
+    return {
+      value: null,
+      message:
+        "No paired round found in this page. Open the pairings of a round and retry.",
+      errorCount: 1,
+    };
+  }
+
+  // Carde's field for games won per player is not documented. Try the plausible names, and if
+  // none matched, report the keys actually available so the right one can be wired in.
+  const SCORE_FIELDS = ["wins", "game_wins", "games_won", "match_wins", "score"];
+  let relationshipKeys = null;
+  let foundScore = false;
+
+  const names = {};
+  const matches = [];
+  // `order` keeps the play order across phases: round_number alone would sort the first top cut
+  // round before the last swiss one.
+  for (let order = 0; order < rounds.length; order++) {
+    const round = rounds[order];
+    const response = await get(
+      `https://api.admin.carde.io/api/v2/organize/tournament-rounds/${round.id}/matches-list/?round_id=${round.id}&avoid_cache=true&page=1&page_size=3000`
+    );
+    if (!response.ok) {
+      return {
+        value: null,
+        message: `Error fetching round ${round.number}: ${response.statusText}`,
+        errorCount: 1,
+      };
+    }
+    const { results } = await response.json();
+    (results || []).forEach((match: any) => {
+      const seats = (match.player_match_relationships || []).map(
+        (relationship: any) => {
+          const player = relationship?.player;
+          if (!player) return null;
+          if (!relationshipKeys) {
+            relationshipKeys = Object.keys(relationship).join(", ");
+          }
+          let score = null;
+          for (const field of SCORE_FIELDS) {
+            if (typeof relationship[field] === "number") {
+              score = relationship[field];
+              foundScore = true;
+              break;
+            }
+          }
+          names[player.id] = `${player.last_name}, ${player.first_name}`;
+          return { id: player.id, name: names[player.id], score };
+        }
+      );
+      matches.push({
+        order,
+        round: round.number,
+        // A match without a physical table (a bye) comes back as table 0, sometimes negative.
+        // The other extractions drop those rows; a history keeps them, or the round goes missing.
+        tableNumber: match.table_number > 0 ? match.table_number : "",
+        isComplete: match.status === "COMPLETE",
+        winnerId: match.winning_player_id ?? null,
+        seats,
+      });
+    });
+  }
+
+  const players = Object.keys(names)
+    .map((id) => ({ id, name: names[id] }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+
+  return {
+    value: { players, matches },
+    message: foundScore
+      ? `${source} loaded`
+      : `${source} loaded, no score field found (keys: ${
+          relationshipKeys || "none"
+        })`,
+    errorCount: 0,
+  };
+}
 
 function extractResultGem() {
   const PLAYER_REGEXP = /^(.+) \((.+)\)$/;
@@ -497,6 +930,112 @@ async function extractStandingCarde(token) {
   return { value: result, message, errorCount: 0 };
 }
 
+// Carde calls the R0 seating a "player meeting" round. It is not exposed under a seating
+// route (that name is taken by draft seatings), so the round is found by its type, then read
+// through the regular matches-list endpoint.
+async function extractSeatingCarde(token) {
+  const SEATING_ROUND_TYPES = ["PLAYER_MEETING", "RANDOM_PLAYER_MEETING"];
+  const get = (url) =>
+    fetch(url, {
+      method: "GET",
+      headers: {
+        Authorization: `Token ${token}`,
+      },
+      credentials: "include",
+    });
+
+  const [, eventId] = window.location.pathname.match(/\/events\/(\d+)/) || [];
+  if (!eventId) {
+    return {
+      value: [],
+      message: "Open an event page on Carde first",
+      errorCount: 1,
+    };
+  }
+
+  // Being on the pairings of a round means that round is the one wanted.
+  let [, roundId] =
+    window.location.pathname.match(/\/pairings\/round\/(\d+)/) || [];
+
+  if (!roundId) {
+    const phasesUrl = `https://api.admin.carde.io/api/v2/organize/events/${eventId}/tournament-phases/?avoid_cache=true`;
+    const phasesResponse = await get(phasesUrl);
+    if (!phasesResponse.ok) {
+      return {
+        value: [],
+        message: `Error fetching rounds: ${phasesResponse.statusText}`,
+        errorCount: 1,
+      };
+    }
+    const phasesData = await phasesResponse.json();
+    const phases = phasesData?.results || phasesData;
+    if (!Array.isArray(phases)) {
+      return {
+        value: [],
+        message: "Unexpected answer from carde when listing rounds",
+        errorCount: 1,
+      };
+    }
+
+    const rounds = [];
+    phases.forEach((phase: any) =>
+      (phase?.rounds || []).forEach((round: any) => rounds.push(round))
+    );
+    const seatingRound = rounds
+      .filter(
+        (round: any) =>
+          SEATING_ROUND_TYPES.includes(round?.round_type) &&
+          round?.pairings_status === "GENERATED"
+      )
+      .sort((a: any, b: any) => a.round_number - b.round_number)[0];
+
+    if (!seatingRound) {
+      return {
+        value: [],
+        message: "No player meeting round with generated pairings",
+        errorCount: 1,
+      };
+    }
+    roundId = seatingRound.id;
+  }
+
+  const url = `https://api.admin.carde.io/api/v2/organize/tournament-rounds/${roundId}/matches-list/?round_id=${roundId}&avoid_cache=true&page=1&page_size=3000`;
+  const response = await get(url);
+  if (!response.ok) {
+    return {
+      value: [],
+      message: `Error fetching data: ${response.statusText}`,
+      errorCount: 1,
+    };
+  }
+  const { results: matches } = await response.json();
+
+  const result = matches
+    .map((match: any) => {
+      if (match.table_number < 0) return;
+      const player1 = match?.player_match_relationships?.[0];
+      const player2 = match?.player_match_relationships?.[1];
+      return {
+        tableNumber: match.table_number,
+        playerName1: player1?.player
+          ? `${player1.player.last_name}, ${player1.player.first_name}`
+          : null,
+        playerGameId1: player1?.player?.id || null,
+        playerName2: player2?.player
+          ? `${player2.player.last_name}, ${player2.player.first_name}`
+          : null,
+        playerGameId2: player2?.player?.id || null,
+      };
+    })
+    .filter((m: any) => m !== undefined);
+
+  return {
+    value: result,
+    message: `Copied ${result.length} tables to clipboard`,
+    errorCount: 0,
+  };
+}
+
 async function extractPlayersCarde(token) {
   const [, eventId] = window.location.pathname.match(/\/events\/(\d+)/) || [];
   const url = `https://api.admin.carde.io/api/v2/organize/events/${eventId}/registrations-slim?avoid_cache=true&page=1&include_deaths=true&page_size=5000`;
@@ -553,6 +1092,15 @@ function exportHeroes() {
 <style scoped>
 .button {
   @apply block bg-purple-500 text-white font-bold py-2 px-4 rounded hover:bg-purple-700 active:bg-transparent active:border-purple-500 active:text-purple-500 border border-transparent;
+}
+.button-secondary {
+  @apply block bg-white text-purple-500 font-bold py-2 px-4 rounded border border-purple-500 hover:bg-purple-50;
+}
+.tab {
+  @apply flex-1 py-2 px-4 text-sm font-bold text-gray-500 border-b-2 border-transparent hover:text-purple-500;
+}
+.tab.-active {
+  @apply text-purple-500 border-purple-500;
 }
 .loader {
   animation: rotate 2s infinite;

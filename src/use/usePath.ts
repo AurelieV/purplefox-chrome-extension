@@ -30,9 +30,15 @@ const currentSoftware = computed(() => {
     }
 });
 
+const currentEventId = computed(() => {
+    const [, eventId] = currentUrl.value.match(/\/events\/(\d+)/) || [];
+    return eventId ?? null;
+});
+
 export function usePath() {
     return {
         currentSoftware,
+        currentEventId,
         canExtractResults: computed(() => {
             if (currentSoftware.value === "gem") {
                 return currentUrl.value.includes("/report");
@@ -56,6 +62,21 @@ export function usePath() {
             return false;
         }),
         canExtractMeta: computed(() => {
+            if (currentSoftware.value === "carde") {
+                return /\/events\/\d+/.test(currentUrl.value);
+            }
+            return false;
+        }),
+        // The seating extraction finds the player meeting round by itself, so any event page
+        // works: no need to be on the pairings of that round.
+        canExtractSeating: computed(() => {
+            if (currentSoftware.value === "carde") {
+                return /\/events\/\d+/.test(currentUrl.value);
+            }
+            return false;
+        }),
+        // Like the seating, the history walks every round of the event by itself.
+        canExtractHistory: computed(() => {
             if (currentSoftware.value === "carde") {
                 return /\/events\/\d+/.test(currentUrl.value);
             }
