@@ -599,7 +599,6 @@ async function fetchCardeHistory(token) {
   // events/{id}/tournament-phases/ answer 405 to a GET. The page holds a single round link (the
   // Pairings tab), but Carde renders the round list server-side, so the RSC payload embedded in
   // the page carries every round object in full. That is the source.
-  const base = "https://api.admin.carde.io/api/v2/organize";
 
   // The payload sits inside JS string literals, so its quotes are backslash-escaped. Collapsing
   // any run of backslashes before a quote handles both single and double escaping.
