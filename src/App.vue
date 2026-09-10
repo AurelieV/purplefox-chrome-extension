@@ -1,5 +1,6 @@
 <template>
-  <div class="w-max bg-white text-md min-w-[280px]">
+  <!-- Fixed width so the popup does not jump between tabs or as messages come and go. -->
+  <div class="w-[320px] bg-white text-md">
     <div class="flex border-b border-gray-200">
       <button class="tab" :class="{ '-active': tab === 'main' }" @click="tab = 'main'">
         Actions
@@ -114,57 +115,86 @@
       <p v-if="message" class="mt-2 text-sm text-center">{{ message }}</p>
     </template>
     <template v-if="tab === 'history'">
-      <div v-if="historyState === 'loading'" class="flex flex-col items-center">
-        <div class="loader"></div>
-        <p class="mt-2 text-sm text-center text-gray-600">
-          Reading every round of the event…
+      <div class="flex items-center gap-1">
+        <button
+          class="p-1 rounded text-purple-500 hover:bg-purple-100"
+          title="Back to coverage"
+          @click="tab = 'coverage'"
+        >
+          <svg
+            viewBox="0 0 24 24"
+            class="w-4 h-4"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <path d="M15 18l-6-6 6-6" />
+          </svg>
+        </button>
+        <span class="text-sm text-gray-600">Pick a player</span>
+      </div>
+      <!-- Fixed height: the popup must not resize as the list filters or a message appears. -->
+      <div class="h-[248px] mt-2">
+        <div
+          v-if="historyState === 'loading'"
+          class="flex flex-col items-center justify-center h-full"
+        >
+          <div class="loader"></div>
+          <p class="mt-2 text-sm text-center text-gray-600">
+            Reading every round of the event…
+          </p>
+        </div>
+        <template v-else-if="historyState === 'ready'">
+          <input
+            v-model="historySearch"
+            type="text"
+            placeholder="Search a player"
+            class="w-full p-1 text-sm border rounded"
+            @input="historySuccess = ''"
+          />
+          <ul
+            class="h-[210px] mt-2 overflow-y-auto border border-gray-200 rounded"
+          >
+            <li v-for="player in filteredHistoryPlayers" :key="player.id">
+              <button
+                class="w-full px-2 py-1 text-sm text-left hover:bg-purple-100"
+                :class="{
+                  'bg-purple-100 text-purple-700 font-bold':
+                    String(player.id) === String(selectedHistoryId),
+                }"
+                @click="selectHistoryPlayer(player)"
+              >
+                {{ player.name }}
+              </button>
+            </li>
+            <li
+              v-if="filteredHistoryPlayers.length === 0"
+              class="px-2 py-1 text-sm text-gray-500"
+            >
+              No player found
+            </li>
+          </ul>
+        </template>
+      </div>
+      <!-- One slot, two kinds of message: the green confirmation wins over the status line, so
+           they can never be mistaken for each other or for a row of the list. -->
+      <div class="h-[42px] mt-2 overflow-hidden">
+        <p
+          v-if="historySuccess"
+          class="px-2 py-1 text-sm font-bold text-center text-green-700 border border-green-300 rounded bg-green-50"
+        >
+          {{ historySuccess }}
+        </p>
+        <p
+          v-else-if="historyInfo"
+          class="px-2 text-xs text-center"
+          :class="historyError ? 'text-red-600' : 'text-gray-500'"
+        >
+          {{ historyInfo }}
         </p>
       </div>
-      <template v-else-if="historyState === 'ready'">
-        <p class="text-sm text-center text-gray-600">
-          Pick a player to copy their history
-        </p>
-        <input
-          v-model="historySearch"
-          type="text"
-          placeholder="Search a player"
-          class="w-[260px] p-1 mt-2 text-sm border rounded"
-        />
-        <ul
-          class="mt-2 w-[260px] max-h-[240px] overflow-y-auto border border-gray-200 rounded"
-        >
-          <li v-for="player in filteredHistoryPlayers" :key="player.id">
-            <button
-              class="w-full px-2 py-1 text-sm text-left hover:bg-purple-100"
-              :class="{
-                'bg-purple-100 text-purple-700 font-bold':
-                  String(player.id) === String(selectedHistoryId),
-              }"
-              @click="selectHistoryPlayer(player)"
-            >
-              {{ player.name }}
-            </button>
-          </li>
-          <li
-            v-if="filteredHistoryPlayers.length === 0"
-            class="px-2 py-1 text-sm text-gray-500"
-          >
-            No player found
-          </li>
-        </ul>
-      </template>
-      <p
-        v-if="message"
-        class="w-[260px] px-2 py-1 mt-3 text-sm font-bold text-center rounded text-purple-700 bg-purple-100"
-      >
-        {{ message }}
-      </p>
-      <button
-        class="block mt-3 ml-auto text-xs text-purple-500 underline hover:text-purple-700"
-        @click="tab = 'coverage'"
-      >
-        Back to coverage
-      </button>
     </template>
     </div>
   </div>
@@ -212,6 +242,11 @@ export default defineComponent({
       historyMatches: ref([]),
       historySearch: ref(""),
       selectedHistoryId: ref(null),
+      // Kept apart from `message`, which the other extractions share: mixing the two made a copy
+      // confirmation and a status line land in the same spot looking alike.
+      historyInfo: ref(""),
+      historyError: ref(false),
+      historySuccess: ref(""),
       metaState: ref(""),
       metaTsv: ref(""),
       metaCount: ref(0),
@@ -329,9 +364,11 @@ export default defineComponent({
     // the seating) rather than going through the service worker as the meta extraction does.
     async openHistory() {
       this.tab = "history";
-      this.message = "";
       this.historySearch = "";
       this.selectedHistoryId = null;
+      this.historyInfo = "";
+      this.historyError = false;
+      this.historySuccess = "";
       this.historyState = "loading";
       let [tab] = await chrome.tabs.query({
         active: true,
@@ -349,22 +386,24 @@ export default defineComponent({
         },
         (results: any) => {
           const result = results?.[0]?.result;
+          this.historyError = true;
           // Without this the popup would stay stuck on the loader.
           if (!result) {
             this.historyState = "";
-            this.message =
+            this.historyInfo =
               chrome.runtime.lastError?.message || "Extraction failed";
             return;
           }
           if (result.errorCount !== 0) {
             this.historyState = "";
-            this.message = result.message;
+            this.historyInfo = result.message;
             return;
           }
           this.historyPlayers = result.value.players;
           this.historyMatches = result.value.matches;
           this.historyState = "ready";
-          this.message = result.message;
+          this.historyError = false;
+          this.historyInfo = result.message;
         }
       );
     },
@@ -373,7 +412,7 @@ export default defineComponent({
         buildHistoryTsv(player, this.historyMatches)
       );
       this.selectedHistoryId = player.id;
-      this.message = `Copied ${player.name} to clipboard`;
+      this.historySuccess = `Copied ${player.name}`;
     },
     async extractCardePlayers() {
       this.isLoading = true;
@@ -625,7 +664,7 @@ async function fetchCardeHistory(token) {
   // Ids are handed out in creation order, so ascending id is play order — across phases too,
   // which the round numbers alone would not give (a top cut restarts at 1).
   rounds.sort((a: any, b: any) => Number(a.id) - Number(b.id));
-  const source = `${rounds.length} rounds in the page payload`;
+  const source = `${rounds.length} rounds`;
 
   if (rounds.length === 0) {
     return {
@@ -699,8 +738,8 @@ async function fetchCardeHistory(token) {
   return {
     value: { players, matches },
     message: foundScore
-      ? `${rounds.length} rounds loaded from ${source}`
-      : `${rounds.length} rounds loaded from ${source}, no score field found (keys: ${
+      ? `${source} loaded`
+      : `${source} loaded, no score field found (keys: ${
           relationshipKeys || "none"
         })`,
     errorCount: 0,

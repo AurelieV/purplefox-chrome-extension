@@ -13,7 +13,7 @@ const bundle = readFileSync(`${root}/dist/assets/${file}`, "utf8");
 
 // A string literal unique to fetchCardeHistory: literals survive minification, and anchoring on
 // a shared one (like an API path) silently picks up a neighbouring extraction instead.
-const marker = bundle.indexOf("rounds in the page payload");
+const marker = bundle.indexOf("No paired round found in this page");
 if (marker === -1) throw new Error("fetchCardeHistory not found in the bundle");
 const start = bundle.lastIndexOf("async function", marker);
 let depth = 0;
@@ -27,20 +27,6 @@ for (let i = end; i < bundle.length; i++) {
     }
 }
 const source = bundle.slice(start, end);
-
-const PHASES = [
-    {
-        rounds: [
-            { id: 10, round_number: 0, round_type: "PLAYER_MEETING", pairings_status: "GENERATED" },
-            { id: 11, round_number: 1, round_type: "SWISS", pairings_status: "GENERATED" },
-            { id: 12, round_number: 2, round_type: "SWISS", pairings_status: "GENERATED" },
-            { id: 13, round_number: 3, round_type: "SWISS", pairings_status: "PENDING" },
-        ],
-    },
-    {
-        rounds: [{ id: 20, round_number: 1, round_type: "SINGLE_ELIMINATION", pairings_status: "GENERATED" }],
-    },
-];
 
 const seat = (id, first, last, wins) => ({ player: { id, first_name: first, last_name: last }, wins });
 const A = seat(1, "Alice", "Adams", 2);
@@ -67,14 +53,6 @@ const MATCHES = {
         { table_number: 1, status: "COMPLETE", winning_player_id: 1, player_match_relationships: [bare(A), bare(D)] },
     ],
 };
-
-// Rounds returned flat, the way `tournament-rounds/?event_id=` would: same data as PHASES but
-// without the nesting, so the normaliser has to rebuild the phase order from `tournament_phase`.
-const FLAT_ROUNDS = PHASES.flatMap((phase, index) =>
-    phase.rounds.map((round) => ({ ...round, tournament_phase: index + 1 }))
-);
-
-const SHAPE = process.argv[3] || "flat";
 
 const fakeFetch = async (url) => {
     const [, roundId] = url.match(/tournament-rounds\/(\d+)\//) || [];
