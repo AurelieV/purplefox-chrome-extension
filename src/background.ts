@@ -1,10 +1,30 @@
-import { fetchLorcanaDecksCarde, buildMetaTsv, getCardInk } from "@/lorcanaMeta";
+import {
+  fetchLorcanaDecksCarde,
+  buildMetaTsv,
+  getCardInk,
+  getCardIndex,
+} from "@/lorcanaMeta";
 
 // Warm up the Lorcana card cache (lorcana-api.com) on SW startup and on install,
 // so it is ready before the first extraction.
 getCardInk().catch(() => {});
 chrome.runtime.onInstalled.addListener(() => {
   getCardInk().catch(() => {});
+});
+
+// The decklist extraction needs the card index to write its TSV, but the ~2 MB fetch behind it
+// must not depend on the popup staying open, so it is served from here rather than fetched there.
+chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  if (msg?.action !== "getCardIndex") {
+    return;
+  }
+  getCardIndex()
+    .then((index) => sendResponse({ index }))
+    .catch(() =>
+      sendResponse({ error: "Could not load card data (lorcana-api.com unreachable)" })
+    );
+  // Keeps the channel open for the async answer above.
+  return true;
 });
 
 chrome.webNavigation.onCompleted.addListener(

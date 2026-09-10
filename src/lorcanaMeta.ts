@@ -6,40 +6,110 @@ export type FetchDecksResult = {
 };
 
 const CARD_API_URL = "https://api.lorcana-api.com/cards/all";
-const CARD_INK_TTL = 24 * 60 * 60 * 1000; // 24h
+const CARD_INDEX_TTL = 24 * 60 * 60 * 1000; // 24h
 
-// Card -> colors map, fetched from lorcana-api.com and cached in
-// chrome.storage.local (24h TTL). Must be called from the service worker only.
-// If the API is unavailable but a cache exists (even stale), it is reused.
-export async function getCardInk(): Promise<Record<string, string>> {
-  const { cardInk, cardInkAt } = await chrome.storage.local.get([
-    "cardInk",
-    "cardInkAt",
-  ]);
-  const isFresh = cardInk && cardInkAt && Date.now() - cardInkAt < CARD_INK_TTL;
-  if (isFresh) return cardInk;
+// Everything the graphics need about a card, keyed by its full display name
+// ("Elsa - Trusted Sister") — the same string Carde puts on a deck entry.
+export type CardInfo = {
+  color: string;
+  cost: number | null;
+  type: string;
+  image: string;
+};
+export type CardIndex = Record<string, CardInfo>;
+
+// Card index, fetched from lorcana-api.com and cached in chrome.storage.local
+// (24h TTL). Works from any extension context — the service worker warms it on
+// startup, and the popup can fall back to calling it directly when the worker is
+// asleep or running an older build. If the API is unavailable but a cache exists
+// (even stale), it is reused.
+// The storage key is versioned: the previous release cached a plain
+// name -> color map under `cardInk`, and reading that back here would hand every
+// caller strings where objects are expected.
+// Bump whenever the rules that build the index change: a cache written by an older build is
+// 24h of wrong answers otherwise, and the fix would look like it did nothing.
+// 2: names normalised, and the standard printing kept over reprints and alternate art.
+const CARD_INDEX_VERSION = 2;
+
+export async function getCardIndex(): Promise<CardIndex> {
+  const { cardIndex, cardIndexAt, cardIndexVersion } =
+    await chrome.storage.local.get(["cardIndex", "cardIndexAt", "cardIndexVersion"]);
+  const isCurrent = cardIndexVersion === CARD_INDEX_VERSION;
+  const isFresh =
+    isCurrent && cardIndex && cardIndexAt && Date.now() - cardIndexAt < CARD_INDEX_TTL;
+  if (isFresh) return cardIndex;
 
   try {
-    const map = await fetchCardInk();
-    await chrome.storage.local.set({ cardInk: map, cardInkAt: Date.now() });
-    return map;
+    const index = await fetchCardIndex();
+    await chrome.storage.local.set({
+      cardIndex: index,
+      cardIndexAt: Date.now(),
+      cardIndexVersion: CARD_INDEX_VERSION,
+    });
+    return index;
   } catch (e) {
-    if (cardInk) return cardInk; // fall back to the stale cache
+    // A stale cache still beats no cards at all — but only if this build wrote it.
+    if (isCurrent && cardIndex) return cardIndex;
     throw e;
   }
 }
 
-async function fetchCardInk(): Promise<Record<string, string>> {
+// Kept so the meta extraction, which only ever wanted the colors, is untouched.
+export async function getCardInk(): Promise<Record<string, string>> {
+  const index = await getCardIndex();
+  const map: Record<string, string> = {};
+  for (const name of Object.keys(index)) {
+    if (index[name].color) map[name] = index[name].color;
+  }
+  return map;
+}
+
+// Carde writes card names with a typographic apostrophe (U+2019), lorcana-api with the ASCII one:
+// 212 cards carry an apostrophe and not one of them matches across the two. Both sides go through
+// this, or a card like "Ursula's Shell Necklace" is silently dropped from the join.
+export function normalizeCardName(name: string): string {
+  return (name || "").replace(/[‘’]/g, "'").trim();
+}
+
+// A name can cover several printings: a reprint in a later set (Fabled is a whole set of them)
+// and the Enchanted or Iconic treatments, which are alternate art. Keeping whichever came last in
+// the response picked the wrong one for half of them, so the choice is made explicitly here —
+// a normal rarity first, then the earliest set, which is the printing people recognise.
+const SPECIAL_RARITIES = ["Enchanted", "Iconic"];
+function isBetterPrinting(candidate: any, current: any): boolean {
+  const candidateSpecial = SPECIAL_RARITIES.includes(candidate.Rarity);
+  const currentSpecial = SPECIAL_RARITIES.includes(current.Rarity);
+  if (candidateSpecial !== currentSpecial) return !candidateSpecial;
+  const candidateSet = candidate.Set_Num ?? 99;
+  const currentSet = current.Set_Num ?? 99;
+  if (candidateSet !== currentSet) return candidateSet < currentSet;
+  return (candidate.Card_Num ?? 999) < (current.Card_Num ?? 999);
+}
+
+async function fetchCardIndex(): Promise<CardIndex> {
   const response = await fetch(CARD_API_URL);
   if (!response.ok) {
     throw new Error(`lorcana-api error: ${response.status}`);
   }
   const cards = await response.json();
-  const map: Record<string, string> = {};
+  const best: Record<string, any> = {};
   for (const card of cards) {
-    if (card.Name && card.Color) map[card.Name] = card.Color;
+    if (!card.Name) continue;
+    const key = normalizeCardName(card.Name);
+    if (!best[key] || isBetterPrinting(card, best[key])) best[key] = card;
   }
-  return map;
+  const index: CardIndex = {};
+  for (const key of Object.keys(best)) {
+    const card = best[key];
+    index[key] = {
+      color: card.Color ?? "",
+      // A cost of 0 is a real value, so only a missing field becomes null.
+      cost: typeof card.Cost === "number" ? card.Cost : null,
+      type: card.Type ?? "",
+      image: card.Image ?? "",
+    };
+  }
+  return index;
 }
 
 // Lorcana archetype = unique inks (colors) across all cards, sorted, joined with "/".
@@ -48,7 +118,13 @@ export function getLorcanaArchetype(
   cardNames: string[],
   map: Record<string, string>
 ): string {
-  return [...new Set(cardNames.map((name) => map[name]?.split(", ")).flat())]
+  return [
+    ...new Set(
+      // Normalised on the way in: the map is keyed that way, and Carde's apostrophes are not
+      // lorcana-api's. Those cards used to fall through here too, which could cost an ink.
+      cardNames.map((name) => map[normalizeCardName(name)]?.split(", ")).flat()
+    ),
+  ]
     .filter(Boolean)
     .sort()
     .join("/");
@@ -63,6 +139,166 @@ export function buildMetaTsv(
     .filter((d) => d.gameId)
     .map((d) => `${d.gameId}\t${getLorcanaArchetype(d.cards || [], map)}`)
     .join("\n");
+}
+
+export type DeckCard = { name: string; quantity: number };
+export type DeckPlayer = { id: string | number; name: string; deckId: string | number };
+
+const DECKLIST_HEADER = ["Quantity", "Name", "Cost", "Type", "Color", "Image"].join("\t");
+
+// Deck -> TSV, one line per distinct card. Cost, Type, Color and Image all come from
+// lorcana-api (Carde serves no card art of its own), joined on the display name. They are
+// written out rather than left for PurpleFox to look up, because the index is already
+// cached here: emitting it costs nothing and saves the app a request per card on paste.
+// Blanks are fine — PurpleFox resolves any missing cell from the name, which is also what
+// makes a line typed by hand in a sheet work.
+// The order is Carde's: PurpleFox sorts, since it has to sort hand-edited rows anyway.
+export function buildDecklistTsv(cards: DeckCard[], index: CardIndex): string {
+  const rows = cards.map((card) => {
+    const info = index[normalizeCardName(card.name)];
+    return [
+      card.quantity,
+      card.name,
+      info?.cost ?? "",
+      info?.type ?? "",
+      info?.color ?? "",
+      info?.image ?? "",
+    ].join("\t");
+  });
+  return [DECKLIST_HEADER, ...rows].join("\n");
+}
+
+// Injected into the carde.io page: the registered players of the current event and the id of
+// the deck each one submitted, so the popup can offer a picker. One request — the deck itself
+// is only fetched once a player is picked, which is what keeps this off the minute-long path
+// the meta extraction takes.
+// IMPORTANT: self-contained — must not reference any module variable.
+export async function fetchCardeRegistrations(token: string) {
+  const [, eventId] = window.location.pathname.match(/\/events\/(\d+)/) || [];
+  if (!eventId) {
+    return { value: null, message: "Open an event page on Carde first", errorCount: 1 };
+  }
+
+  const url = `https://api.admin.carde.io/api/v2/organize/events/${eventId}/registrations-slim?avoid_cache=true&page=1&include_deaths=true&page_size=5000`;
+  const response = await fetch(url, {
+    method: "GET",
+    headers: { Authorization: `Token ${token}` },
+    credentials: "include",
+  });
+  if (!response.ok) {
+    return {
+      value: null,
+      message: `Error fetching registrations: ${response.statusText}`,
+      errorCount: 1,
+    };
+  }
+  const { results: registrations } = await response.json();
+  const active = (registrations || []).filter(
+    (r: any) =>
+      r.registration_status === "COMPLETE" || r.registration_status === "ELIMINATED"
+  );
+
+  const players = active
+    .map((r: any) => ({
+      id: r.user?.id,
+      name: r.user?.last_first,
+      deckId: r.deck_submission?.deck_id ?? r.deck_id ?? r.deck?.id ?? null,
+    }))
+    .filter((p: any) => p.id && p.deckId)
+    .sort((a: any, b: any) => String(a.name).localeCompare(String(b.name)));
+
+  if (players.length === 0) {
+    // Diagnostic: surface the actual object shape rather than an empty picker.
+    const sampleKeys = active[0] ? Object.keys(active[0]).join(", ") : "none";
+    return {
+      value: null,
+      message: `No submitted deck found. Registration keys: ${sampleKeys}`,
+      errorCount: 1,
+    };
+  }
+
+  const withoutDeck = active.length - players.length;
+  return {
+    value: { players },
+    message: withoutDeck
+      ? `${players.length} players, ${withoutDeck} without a decklist`
+      : `${players.length} players`,
+    errorCount: 0,
+  };
+}
+
+// Injected into the carde.io page: the cards of one deck, as [{ name, quantity }].
+// IMPORTANT: self-contained — must not reference any module variable.
+export async function fetchCardeDeck(token: string, deckId: string | number) {
+  const url = `https://api.admin.carde.io/api/v2/organize/decks/printing/?deck_ids=${deckId}`;
+  const response = await fetch(encodeURI(url), {
+    method: "GET",
+    headers: { Authorization: `Token ${token}` },
+    credentials: "include",
+  });
+  if (!response.ok) {
+    return { value: null, message: `Error fetching deck: ${response.statusText}`, errorCount: 1 };
+  }
+  const data = await response.json();
+  const deck = (data.decks || [])[0];
+  if (!deck) {
+    return { value: null, message: "Carde returned no deck for this player", errorCount: 1 };
+  }
+
+  // Which section holds the main deck is not documented, and a Lorcana deck has no sideboard,
+  // so the biggest one is it. Guessing sections[0] would silently export a 2-card side section.
+  const sections = deck.sections || [];
+  const section = sections.reduce(
+    (biggest: any, current: any) =>
+      (current?.cards?.length || 0) > (biggest?.cards?.length || 0) ? current : biggest,
+    sections[0]
+  );
+  const entries = section?.cards || [];
+  if (entries.length === 0) {
+    return { value: null, message: "That deck came back empty", errorCount: 1 };
+  }
+
+  // Carde's field for the number of copies is not documented either. Probe the plausible names
+  // on a real entry; if none of them is a number, the list repeats an entry per copy instead,
+  // and counting duplicates gives the same answer. Same approach as the score in the history.
+  const QUANTITY_FIELDS = ["quantity", "count", "qty", "amount", "number", "card_count"];
+  const quantityField = QUANTITY_FIELDS.find((field) =>
+    entries.some((entry: any) => typeof entry?.[field] === "number")
+  );
+
+  const cards: any[] = [];
+  const indexByName: Record<string, number> = {};
+  entries.forEach((entry: any) => {
+    const name = entry?.card?.display_name;
+    if (!name) return;
+    const quantity = quantityField ? entry[quantityField] || 1 : 1;
+    // Merge either way: a repeated entry adds up, and a card split across two lines of the same
+    // section would otherwise render as two tiles.
+    if (indexByName[name] === undefined) {
+      indexByName[name] = cards.length;
+      cards.push({ name, quantity });
+    } else {
+      cards[indexByName[name]].quantity += quantity;
+    }
+  });
+
+  if (cards.length === 0) {
+    const sampleKeys = entries[0] ? Object.keys(entries[0]).join(", ") : "none";
+    return {
+      value: null,
+      message: `No card name found. Entry keys: ${sampleKeys}`,
+      errorCount: 1,
+    };
+  }
+
+  const total = cards.reduce((sum, card) => sum + card.quantity, 0);
+  return {
+    value: { cards },
+    // The total is the tell that the quantity probe worked: a Lorcana deck is 60 cards, so 20
+    // here means the copies were read as 1 each.
+    message: `${total} cards, ${cards.length} different${quantityField ? "" : " (counted duplicates)"}`,
+    errorCount: 0,
+  };
 }
 
 // Injected into the carde.io page (via chrome.scripting.executeScript): for the
