@@ -112,17 +112,47 @@ async function fetchCardIndex(): Promise<CardIndex> {
   return index;
 }
 
-// Lorcana archetype = unique inks (colors) across all cards, sorted, joined with "/".
-// Ported from eor-fab/script/extract_meta.js (getArchetype).
+// Christopher Robin - Hunny Sage is the only card in the pool that lets a deck hold cards outside
+// its ink pair ("You can have other Hunny characters in your deck regardless of ink type"), so the
+// six Hunny characters printed outside Amethyst/Sapphire say nothing about the deck's inks: count
+// them and a genuine Amethyst/Sapphire list reads as four. Only when the enabler is actually in the
+// deck, because an Amber deck may play Kanga inside its own pair and dropping her could cost it
+// Amber entirely. The other ten Hunny cards are Amethyst or Sapphire — their ink *is* the pair —
+// so they are not listed, the enabler itself included. A future set printing Hunny cards in
+// another ink means adding them here.
+const OFF_INK_ENABLER = "christopher robin - hunny sage";
+const OFF_INK_CARDS = [
+  "rabbit - hunny paladin", // Amber
+  "kanga - hunny bard", // Amber
+  "gopher - hunny cook", // Emerald
+  "roo - hunny rogue", // Emerald
+  "tigger - hunny barbarian", // Ruby
+  "owl - hunny ranger", // Steel
+];
+
+// Lowercased names whose ink must not count towards this deck's pair.
+function getOffInkNames(cardNames: string[]): Set<string> {
+  const names = cardNames.map((name) => normalizeCardName(name).toLowerCase());
+  if (!names.includes(OFF_INK_ENABLER)) return new Set();
+  return new Set(OFF_INK_CARDS);
+}
+
+// Lorcana archetype = unique inks (colors) across the cards that constrain the pair, sorted, joined
+// with "/". Kept in step with `deckInks` in PurpleFox's StreamDecklist, which has to reach the same
+// answer from the pasted TSV.
 export function getLorcanaArchetype(
   cardNames: string[],
   map: Record<string, string>
 ): string {
+  const offInk = getOffInkNames(cardNames);
+  const counted = cardNames.filter(
+    (name) => !offInk.has(normalizeCardName(name).toLowerCase())
+  );
   return [
     ...new Set(
       // Normalised on the way in: the map is keyed that way, and Carde's apostrophes are not
       // lorcana-api's. Those cards used to fall through here too, which could cost an ink.
-      cardNames.map((name) => map[normalizeCardName(name)]?.split(", ")).flat()
+      counted.map((name) => map[normalizeCardName(name)]?.split(", ")).flat()
     ),
   ]
     .filter(Boolean)
@@ -144,7 +174,9 @@ export function buildMetaTsv(
 export type DeckCard = { name: string; quantity: number };
 export type DeckPlayer = { id: string | number; name: string; deckId: string | number };
 
-const DECKLIST_HEADER = ["Quantity", "Name", "Cost", "Type", "Color", "Image"].join("\t");
+const DECKLIST_HEADER = ["Quantity", "Name", "Cost", "Type", "Color", "Image", "IgnoreInk"].join(
+  "\t"
+);
 
 // Deck -> TSV, one line per distinct card. Cost, Type, Color and Image all come from
 // lorcana-api (Carde serves no card art of its own), joined on the display name. They are
@@ -153,9 +185,16 @@ const DECKLIST_HEADER = ["Quantity", "Name", "Cost", "Type", "Color", "Image"].j
 // Blanks are fine — PurpleFox resolves any missing cell from the name, which is also what
 // makes a line typed by hand in a sheet work.
 // The order is Carde's: PurpleFox sorts, since it has to sort hand-edited rows anyway.
+// `IgnoreInk` is the one column the index has no say in: it depends on the deck, not on the card
+// (the same Kanga counts in an Amber deck and not in a Hunny one), so it is written on every line,
+// blank cells included. It is also the way out when a set prints an off-ink card this build does
+// not know about — flip it to TRUE in the sheet and the hexagons are right again without shipping
+// anything. Written as a word so a sheet shows it as TRUE/FALSE rather than as a bare 1.
 export function buildDecklistTsv(cards: DeckCard[], index: CardIndex): string {
+  const offInk = getOffInkNames(cards.map((card) => card.name));
   const rows = cards.map((card) => {
-    const info = index[normalizeCardName(card.name)];
+    const name = normalizeCardName(card.name);
+    const info = index[name];
     return [
       card.quantity,
       card.name,
@@ -163,6 +202,7 @@ export function buildDecklistTsv(cards: DeckCard[], index: CardIndex): string {
       info?.type ?? "",
       info?.color ?? "",
       info?.image ?? "",
+      offInk.has(name.toLowerCase()) ? "TRUE" : "FALSE",
     ].join("\t");
   });
   return [DECKLIST_HEADER, ...rows].join("\n");
