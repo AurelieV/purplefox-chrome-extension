@@ -68,13 +68,17 @@
         Open a Carde event page to use these.
       </p>
       <div v-if="canExtractMeta" class="flex justify-center">
-        <button class="button" @click="extractLorcanaMeta">Extract meta</button>
+        <button class="button" @click="extractLorcanaMeta">
+          Extract archetypes
+        </button>
       </div>
       <div v-if="canExtractHistory" class="flex justify-center mt-2">
-        <button class="button" @click="openHistory">Player history</button>
+        <button class="button" @click="openHistory">
+          Extract player history
+        </button>
       </div>
       <div v-if="canExtractDecklist" class="flex justify-center mt-2">
-        <button class="button" @click="openDecklist">Decklist</button>
+        <button class="button" @click="openDecklist">Extract decklist</button>
       </div>
       <div
         v-if="metaState === 'loading'"
@@ -88,9 +92,12 @@
       </div>
       <div v-else-if="metaState === 'done' && metaTsv" class="mt-2">
         <template v-if="isMetaForCurrentEvent">
-          <div class="flex justify-center gap-2">
+          <!-- Wraps rather than overflows: "Copy archetypes (250)" and Dismiss side by side are
+               within a few pixels of the popup's fixed 320, and a four-figure event would push
+               Dismiss off the edge. -->
+          <div class="flex flex-wrap justify-center gap-2">
             <button class="button" @click="copyMeta">
-              Copy meta ({{ metaCount }})
+              Copy archetypes ({{ metaCount }})
             </button>
             <button class="button-secondary" @click="dismissMeta">
               Dismiss
@@ -108,7 +115,7 @@
         </template>
         <div v-else class="flex flex-col items-center">
           <p class="text-sm text-center text-gray-600">
-            A meta extraction from another event is still stored.
+            An archetype extraction from another event is still stored.
           </p>
           <button class="mt-2 button-secondary" @click="dismissMeta">
             Dismiss
