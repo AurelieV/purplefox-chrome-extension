@@ -1448,20 +1448,18 @@ async function extractResultRiftbound(_token: string, starredPlayers: string) {
       const p2 = team2?.players?.[0];
 
       let matchResult: string | null = null;
-      if (m.status === 'COMPLETED' || m.status === 'COMPLETE') {
-        const outcomes = m.teamOutcomes || [];
-        const winOutcome = outcomes.find((o: any) => o.outcome === 'WIN');
-        const tieOutcome = outcomes.find((o: any) => o.outcome === 'TIE' || o.outcome === 'DRAW');
+      const outcomes = m.teamOutcomes || [];
+      const winOutcome = outcomes.find((o: any) => o.outcome === 'WIN');
+      const tieOutcome = outcomes.find((o: any) => o.outcome === 'TIE' || o.outcome === 'DRAW');
 
-        if (winOutcome) {
-          if (winOutcome.esportsTeamId === team1?.esportsTeamId) {
-            matchResult = '1WIN';
-          } else if (winOutcome.esportsTeamId === team2?.esportsTeamId) {
-            matchResult = '2WIN';
-          }
-        } else if (tieOutcome) {
-          matchResult = 'DRAW';
+      if (winOutcome) {
+        if (winOutcome.esportsTeamId === team1?.esportsTeamId) {
+          matchResult = '1WIN';
+        } else if (winOutcome.esportsTeamId === team2?.esportsTeamId) {
+          matchResult = '2WIN';
         }
+      } else if (tieOutcome) {
+        matchResult = 'DRAW';
       }
 
       const rawName1 = p1?.displayName || "";
