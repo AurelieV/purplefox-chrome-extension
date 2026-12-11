@@ -20,8 +20,10 @@ window.addEventListener("unload", () => {
     chrome.tabs.onUpdated.removeListener(updateCurrentUrl);
 });
 
+const GEM_URL = /^https:\/\/(gem\.fabtcg\.com|[^/]+\.lssplayground\.com)\/gem\//;
+
 const currentSoftware = computed(() => {
-    if (currentUrl.value.startsWith("https://gem.fabtcg.com/gem/")) {
+    if (GEM_URL.test(currentUrl.value)) {
         return "gem";
     } else if (currentUrl.value.includes("carde.io")) {
         return "carde"

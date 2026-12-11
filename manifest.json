@@ -5,7 +5,7 @@
         "48": "logo_48.png",
         "128": "logo_128.png"
     },
-    "version": "4.14",
+    "version": "4.15",
     "manifest_version": 3,
     "background": {
         "service_worker": "src/background.ts"
@@ -21,6 +21,7 @@
     "permissions": ["activeTab", "scripting", "webNavigation", "storage", "cookies"],
     "host_permissions": [
         "*://*.gem.fabtcg.com/*",
+        "*://*.lssplayground.com/*",
         "*://*.carde.io/*",
         "*://*.lorcana-api.com/*"
     ]
