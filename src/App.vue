@@ -49,8 +49,11 @@
           Extract standings
         </button>
       </div>
+      <p v-if="currentSoftware === 'rgn' && !canExtractResults" class="text-center mt-2">
+        Open a RGN event to extract its data
+      </p>
       <p
-        v-if="
+        v-else-if="
           currentSoftware &&
           currentSoftware !== 'carde' &&
           !canExtractHeroes &&
@@ -370,6 +373,31 @@ export default defineComponent({
     };
   },
   methods: {
+    // Shared end of the results, standings and players extractions.
+    finishExtraction(results: any, toText: (value: any[]) => string) {
+      this.isLoading = false;
+      const result = results?.[0]?.result;
+      if (!result) {
+        // The script did not run in the page: host permission not granted yet, page that
+        // cannot be scripted. Reading lastError keeps Chrome from logging it as unchecked.
+        void chrome.runtime.lastError;
+        this.message = "Could not read this page. Reload it and try again.";
+        return;
+      }
+      // An empty export would only wipe what is already in the clipboard.
+      if (result.value.length === 0) {
+        this.message =
+          result.errorCount === 0 ? "Nothing to copy on this page" : result.message;
+        return;
+      }
+      navigator.clipboard.writeText(toText(result.value));
+      this.message = result.message;
+      if (result.errorCount === 0) {
+        setTimeout(() => {
+          this.message = "";
+        }, 2000);
+      }
+    },
     async extractResults() {
       this.isLoading = true;
       let [tab] = await chrome.tabs.query({
@@ -393,17 +421,8 @@ export default defineComponent({
               ? ["results"]
               : [],
         },
-        (results: any) => {
-          const { result } = results[0];
-          navigator.clipboard.writeText(JSON.stringify(result.value));
-          this.message = result.message;
-          if (result.errorCount === 0) {
-            setTimeout(() => {
-              this.message = "";
-            }, 2000);
-          }
-          this.isLoading = false;
-        }
+        (results: any) =>
+          this.finishExtraction(results, (value) => JSON.stringify(value))
       );
     },
     async extractHeroes() {
@@ -440,17 +459,8 @@ export default defineComponent({
           args:
             this.currentSoftware === "rgn" ? ["standings"] : [this.token ?? ""],
         },
-        (results: any) => {
-          const { result } = results[0];
-          navigator.clipboard.writeText(JSON.stringify(result.value));
-          this.message = result.message;
-          if (result.errorCount === 0) {
-            setTimeout(() => {
-              this.message = "";
-            }, 2000);
-          }
-          this.isLoading = false;
-        }
+        (results: any) =>
+          this.finishExtraction(results, (value) => JSON.stringify(value))
       );
     },
     async extractSeating() {
@@ -658,17 +668,10 @@ export default defineComponent({
           args:
             this.currentSoftware === "rgn" ? ["players"] : [this.token ?? ""],
         },
-        (results: any) => {
-          const { result } = results[0];
-          navigator.clipboard.writeText(result.value.map((p) => `${p.gameId}\t${p.name}`).join("\n"));
-          this.message = result.message;
-          if (result.errorCount === 0) {
-            setTimeout(() => {
-              this.message = "";
-            }, 2000);
-          }
-          this.isLoading = false;
-        }
+        (results: any) =>
+          this.finishExtraction(results, (value) =>
+            value.map((p) => `${p.gameId}\t${p.name}`).join("\n")
+          )
       );
     },
     async extractLorcanaMeta() {
