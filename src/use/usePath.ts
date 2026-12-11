@@ -78,6 +78,15 @@ export function usePath() {
             }
             return false;
         }),
+        // Both read the players of the event, so any event page works.
+        canExtractPlayers: computed(() => {
+            if (currentSoftware.value === "carde") {
+                return true;
+            } else if (currentSoftware.value === "rgn") {
+                return /\/events\/\d+/.test(currentUrl.value);
+            }
+            return false;
+        }),
         // The seating extraction finds the player meeting round by itself, so any event page
         // works: no need to be on the pairings of that round.
         canExtractSeating: computed(() => {

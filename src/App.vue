@@ -20,10 +20,10 @@
         <span class="font-bold text-purple-500">{{ currentSoftware }}</span>
       </p>
       <p class="text-center" v-else>No known software detected</p>
-      <div v-if="currentSoftware === 'carde'" class="flex justify-center mt-2">
+      <div v-if="canExtractPlayers" class="flex justify-center mt-2">
         <button
           class="button"
-          @click="extractCardePlayers"
+          @click="extractPlayers"
           :disabled="isLoading"
         >
           Extract players
@@ -314,6 +314,7 @@ export default defineComponent({
       canExtractStandings,
       canExtractMeta,
       canExtractSeating,
+      canExtractPlayers,
       canExtractHistory,
       canExtractDecklist,
       currentEventId,
@@ -332,6 +333,7 @@ export default defineComponent({
       canExtractStandings,
       canExtractMeta,
       canExtractSeating,
+      canExtractPlayers,
       canExtractHistory,
       canExtractDecklist,
       currentEventId,
@@ -641,7 +643,7 @@ export default defineComponent({
         this.isCopyingDecklist = false;
       }
     },
-    async extractCardePlayers() {
+    async extractPlayers() {
       this.isLoading = true;
       let [tab] = await chrome.tabs.query({
         active: true,
@@ -651,8 +653,10 @@ export default defineComponent({
       chrome.scripting.executeScript(
         {
           target: { tabId: tab.id as number },
-          function: extractPlayersCarde,
-          args: [this.token ?? ""],
+          function:
+            this.currentSoftware === "rgn" ? extractRgn : extractPlayersCarde,
+          args:
+            this.currentSoftware === "rgn" ? ["players"] : [this.token ?? ""],
         },
         (results: any) => {
           const { result } = results[0];
@@ -1132,7 +1136,7 @@ async function extractResultCarde(token) {
 // Next.js RSC payload of the page, read with the session of the organizer. This function is
 // injected in the page, so everything it needs has to be inside it: one function reads the
 // state, then builds the export asked for.
-async function extractRgn(kind: "results" | "standings") {
+async function extractRgn(kind: "results" | "standings" | "players") {
   const fail = (message: string) => ({ value: [], message, errorCount: 1 });
   if (!/\/events\/\d+/.test(window.location.pathname)) {
     return fail("Open a RGN event page");
@@ -1183,6 +1187,71 @@ async function extractRgn(kind: "results" | "standings") {
     return fail("Could not read the event data from RGN (page format changed?)");
   }
 
+  // RGN names are "nickname#tag": only the nickname is exported.
+  const nickname = (riotId: any) =>
+    typeof riotId === "string" && riotId.includes("#")
+      ? riotId.slice(0, riotId.lastIndexOf("#"))
+      : riotId;
+
+  if (kind === "players") {
+    // playerNamesByTeam lists every player with its esports ID. It is a RSC reference ("$Q78") to another line of the payload, holding
+    // [esports ID, ["nickname#tag"]] pairs.
+    let teams: any = state.playerNamesByTeam;
+    const [, ref] =
+      (typeof teams === "string" && teams.match(/^\$Q([0-9a-f]+)$/)) || [];
+    if (ref) {
+      const line = text.split("\n").find((l) => l.startsWith(`${ref}:`));
+      try {
+        teams = line ? JSON.parse(line.slice(ref.length + 1)) : null;
+      } catch (e) {
+        teams = null;
+      }
+    }
+    if (!Array.isArray(teams)) teams = [];
+
+    // The names there are in lowercase. The standings, then the registrations, give the
+    // spelling used in the other exports.
+    const standings = Array.isArray(state.eventManagerState.standings)
+      ? state.eventManagerState.standings
+      : [];
+    const standingNames = new Map<string, any>(
+      standings.map((line: any) => [line.esportsTeamId, nickname(line.name)])
+    );
+    const registrants = Array.isArray(state.tournament.registrants)
+      ? state.tournament.registrants
+      : [];
+    const registrantNames = new Map<string, any>();
+    for (const registrant of registrants) {
+      if (typeof registrant?.displayName !== "string") continue;
+      registrantNames.set(
+        `${registrant.displayName}#${registrant.tagLine}`.toLowerCase(),
+        registrant.displayName
+      );
+    }
+
+    const players = new Map<string, any>();
+    for (const team of teams) {
+      if (!Array.isArray(team) || typeof team[0] !== "string" || !team[0]) continue;
+      const riotId = Array.isArray(team[1]) ? team[1][0] : undefined;
+      players.set(
+        team[0],
+        standingNames.get(team[0]) ??
+          registrantNames.get(String(riotId).toLowerCase()) ??
+          nickname(riotId)
+      );
+    }
+    for (const [gameId, name] of standingNames) {
+      if (!players.has(gameId)) players.set(gameId, name);
+    }
+    // Before round 1 is paired, RGN has no esports ID for the players: the registrations only
+    // carry internal UUIDs, which the results and standings never use.
+    if (players.size === 0) {
+      return fail("RGN gives no player ID before round 1 is paired");
+    }
+    const value = [...players].map(([gameId, name]) => ({ gameId, name }));
+    return { value, message: "Copied to clipboard", errorCount: 0 };
+  }
+
   if (kind === "standings") {
     const { eventManagerState } = state;
     const rounds = Array.isArray(eventManagerState.standingsRounds)
@@ -1199,13 +1268,10 @@ async function extractRgn(kind: "results" | "standings") {
     if (!Array.isArray(standings) || standings.length === 0) {
       return fail("No standings found on this RGN event");
     }
-    // RGN names are "nickname#tag": only the nickname is kept. A missing value comes as the
-    // string "$undefined", so the numbers are checked before being exported.
+    // A missing value comes as the string "$undefined", so the numbers are checked before
+    // being exported.
     const value = standings.map((line: any) => ({
-      name:
-        typeof line.name === "string" && line.name.includes("#")
-          ? line.name.slice(0, line.name.lastIndexOf("#"))
-          : line.name,
+      name: nickname(line.name),
       gameId: line.esportsTeamId,
       standing: typeof line.matchPoints === "number" ? line.matchPoints : undefined,
       isDropped: line.status === "dropped",
@@ -1216,8 +1282,8 @@ async function extractRgn(kind: "results" | "standings") {
 
   // A string here is a RSC reference ("$..."), never the matches themselves.
   const matches = state.eventManagerState.currentRound?.matches;
-  if (!Array.isArray(matches)) {
-    return fail("No paired round found on this RGN event");
+  if (!Array.isArray(matches) || matches.length === 0) {
+    return fail("No pairings found on this RGN event");
   }
 
   const errorTables: number[] = [];
