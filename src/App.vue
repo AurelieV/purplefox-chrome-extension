@@ -381,8 +381,10 @@ export default defineComponent({
           function:
             this.currentSoftware === "gem"
               ? extractResultGem
+              : this.currentSoftware === "rgn"
+              ? extractResultRgn
               : extractResultCarde,
-          args: this.currentSoftware === "gem" ? [] : [this.token ?? ""],
+          args: this.currentSoftware === "carde" ? [this.token ?? ""] : [],
         },
         (results: any) => {
           const { result } = results[0];
@@ -1117,6 +1119,127 @@ async function extractResultCarde(token) {
     message = `${errorCount} errors found. Copied to clipboard`;
   }
   return { value: result, message, errorCount: 0 };
+}
+
+// RGN has no API that carries the pairings: the whole state of the event manager is in the
+// Next.js RSC payload of the page, read with the session of the organizer. This function is
+// injected in the page, so everything it needs has to be inside it.
+async function extractResultRgn() {
+  const fail = (message: string) => ({ value: [], message, errorCount: 1 });
+  if (!/\/events\/\d+/.test(window.location.pathname)) {
+    return fail("Open a RGN event page");
+  }
+  let text = "";
+  try {
+    const response = await fetch(window.location.pathname, {
+      credentials: "include",
+      headers: { RSC: "1" },
+    });
+    if (!response.ok) {
+      return fail(`Error fetching data: ${response.status}`);
+    }
+    text = await response.text();
+  } catch (e) {
+    return fail("Error fetching data from RGN");
+  }
+
+  // The props of the event manager are the object holding both keys. Its line number changes
+  // from one deployment to the next, so every line that mentions it is searched.
+  const findState = (node: any): any => {
+    if (!node || typeof node !== "object") return null;
+    if (
+      !Array.isArray(node) &&
+      node.eventManagerState &&
+      typeof node.eventManagerState === "object" &&
+      node.tournament
+    ) {
+      return node;
+    }
+    for (const child of Array.isArray(node) ? node : Object.values(node)) {
+      const found = findState(child);
+      if (found) return found;
+    }
+    return null;
+  };
+  let state: any = null;
+  for (const line of text.split("\n")) {
+    if (!line.includes('"eventManagerState"')) continue;
+    try {
+      state = findState(JSON.parse(line.slice(line.indexOf(":") + 1)));
+    } catch (e) {
+      // Not a JSON line
+    }
+    if (state) break;
+  }
+  if (!state) {
+    return fail("Could not read the event data from RGN (page format changed?)");
+  }
+
+  // A string here is a RSC reference ("$..."), never the matches themselves.
+  const matches = state.eventManagerState.currentRound?.matches;
+  if (!Array.isArray(matches)) {
+    return fail("No paired round found on this RGN event");
+  }
+
+  const errorTables: number[] = [];
+  const value = matches
+    .filter((match: any) => !match.isBye && match.tableNumber >= 0)
+    .map((match: any) => {
+      const { player1, player2 } = match;
+      let result;
+      if (match.status === "complete") {
+        const outcomes = Array.isArray(match.teamOutcomes) ? match.teamOutcomes : [];
+        const outcomeOf = (player: any) =>
+          outcomes.find((o: any) => o.esportsTeamId === player?.participantId)?.outcome;
+        const outcome1 = outcomeOf(player1);
+        const outcome2 = outcomeOf(player2);
+        if (outcome1 && outcome2) {
+          if (outcome1 === "WIN" && outcome2 !== "WIN") {
+            result = "1WIN";
+          } else if (outcome2 === "WIN" && outcome1 !== "WIN") {
+            result = "2WIN";
+          } else if (outcome1 === "TIE" && outcome2 === "TIE") {
+            result = "DRAW";
+          } else if (outcome1 === "FORFEIT" && outcome2 === "FORFEIT") {
+            result = "LOSSALL";
+          } else if (outcome1 === "FORFEIT") {
+            result = "2WIN";
+          } else if (outcome2 === "FORFEIT") {
+            result = "1WIN";
+          }
+        } else if (
+          outcomes.length === 0 &&
+          typeof player1?.score === "number" &&
+          typeof player2?.score === "number"
+        ) {
+          // No outcome reported with the match: the scores decide.
+          result =
+            player1.score > player2.score
+              ? "1WIN"
+              : player2.score > player1.score
+              ? "2WIN"
+              : "DRAW";
+        }
+        if (!result) errorTables.push(match.tableNumber);
+      }
+      return {
+        tableNumber: match.tableNumber,
+        playerName1: player1?.name || null,
+        playerGameId1: player1?.participantId || null,
+        playerName2: player2?.name || null,
+        playerGameId2: player2?.participantId || null,
+        result,
+      };
+    });
+
+  const errorCount = errorTables.length;
+  let message = "Copied to clipboard";
+  if (errorCount > 0) {
+    message = `${errorCount} results could not be read (table ${errorTables.join(
+      ", "
+    )}). Copied to clipboard`;
+  }
+  return { value, message, errorCount };
 }
 
 async function extractStandingCarde(token) {

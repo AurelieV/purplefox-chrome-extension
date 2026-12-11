@@ -50,6 +50,9 @@ export function usePath() {
                 return currentUrl.value.includes("/report");
             } else if (currentSoftware.value === "carde") {
                 return currentUrl.value.includes("/pairings");
+            } else if (currentSoftware.value === "rgn") {
+                // Every tab of a RGN event shares the same URL.
+                return /\/events\/\d+/.test(currentUrl.value);
             } else {
                 return false;
             }
