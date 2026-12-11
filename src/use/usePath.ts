@@ -21,12 +21,16 @@ window.addEventListener("unload", () => {
 });
 
 const GEM_URL = /^https:\/\/(gem\.fabtcg\.com|[^/]+\.lssplayground\.com)\/gem\//;
+// Riftbound Gaming Network. The host is matched exactly, so a look-alike domain is not detected.
+const RGN_URL = /^https:\/\/rgn\.playriftbound\.com\//;
 
 const currentSoftware = computed(() => {
     if (GEM_URL.test(currentUrl.value)) {
         return "gem";
     } else if (currentUrl.value.includes("carde.io")) {
         return "carde"
+    } else if (RGN_URL.test(currentUrl.value)) {
+        return "rgn";
     } else {
         return null;
     }
