@@ -20,10 +20,10 @@
         <span class="font-bold text-purple-500">{{ currentSoftware }}</span>
       </p>
       <p class="text-center" v-else>No known software detected</p>
-      <div v-if="currentSoftware === 'carde'" class="flex justify-center mt-2">
+      <div v-if="canExtractPlayers" class="flex justify-center mt-2">
         <button
           class="button"
-          @click="extractCardePlayers"
+          @click="extractPlayers"
           :disabled="isLoading"
         >
           Extract players
@@ -44,13 +44,16 @@
           Extract results
         </button>
       </div>
-      <div v-else-if="canExtractStandings" class="flex justify-center mt-2">
+      <div v-if="canExtractStandings" class="flex justify-center mt-2">
         <button class="button" @click="extractStanding" :disabled="isLoading">
           Extract standings
         </button>
       </div>
+      <p v-if="currentSoftware === 'rgn' && !canExtractResults" class="text-center mt-2">
+        Open a RGN event to extract its data
+      </p>
       <p
-        v-if="
+        v-else-if="
           currentSoftware &&
           currentSoftware !== 'carde' &&
           !canExtractHeroes &&
@@ -314,6 +317,7 @@ export default defineComponent({
       canExtractStandings,
       canExtractMeta,
       canExtractSeating,
+      canExtractPlayers,
       canExtractHistory,
       canExtractDecklist,
       currentEventId,
@@ -332,6 +336,7 @@ export default defineComponent({
       canExtractStandings,
       canExtractMeta,
       canExtractSeating,
+      canExtractPlayers,
       canExtractHistory,
       canExtractDecklist,
       currentEventId,
@@ -368,6 +373,31 @@ export default defineComponent({
     };
   },
   methods: {
+    // Shared end of the results, standings and players extractions.
+    finishExtraction(results: any, toText: (value: any[]) => string) {
+      this.isLoading = false;
+      const result = results?.[0]?.result;
+      if (!result) {
+        // The script did not run in the page: host permission not granted yet, page that
+        // cannot be scripted. Reading lastError keeps Chrome from logging it as unchecked.
+        void chrome.runtime.lastError;
+        this.message = "Could not read this page. Reload it and try again.";
+        return;
+      }
+      // An empty export would only wipe what is already in the clipboard.
+      if (result.value.length === 0) {
+        this.message =
+          result.errorCount === 0 ? "Nothing to copy on this page" : result.message;
+        return;
+      }
+      navigator.clipboard.writeText(toText(result.value));
+      this.message = result.message;
+      if (result.errorCount === 0) {
+        setTimeout(() => {
+          this.message = "";
+        }, 2000);
+      }
+    },
     async extractResults() {
       this.isLoading = true;
       let [tab] = await chrome.tabs.query({
@@ -381,20 +411,18 @@ export default defineComponent({
           function:
             this.currentSoftware === "gem"
               ? extractResultGem
+              : this.currentSoftware === "rgn"
+              ? extractRgn
               : extractResultCarde,
-          args: this.currentSoftware === "gem" ? [] : [this.token ?? ""],
+          args:
+            this.currentSoftware === "carde"
+              ? [this.token ?? ""]
+              : this.currentSoftware === "rgn"
+              ? ["results"]
+              : [],
         },
-        (results: any) => {
-          const { result } = results[0];
-          navigator.clipboard.writeText(JSON.stringify(result.value));
-          this.message = result.message;
-          if (result.errorCount === 0) {
-            setTimeout(() => {
-              this.message = "";
-            }, 2000);
-          }
-          this.isLoading = false;
-        }
+        (results: any) =>
+          this.finishExtraction(results, (value) => JSON.stringify(value))
       );
     },
     async extractHeroes() {
@@ -426,20 +454,13 @@ export default defineComponent({
       chrome.scripting.executeScript(
         {
           target: { tabId: tab.id as number },
-          function: extractStandingCarde,
-          args: [this.token ?? ""],
+          function:
+            this.currentSoftware === "rgn" ? extractRgn : extractStandingCarde,
+          args:
+            this.currentSoftware === "rgn" ? ["standings"] : [this.token ?? ""],
         },
-        (results: any) => {
-          const { result } = results[0];
-          navigator.clipboard.writeText(JSON.stringify(result.value));
-          this.message = result.message;
-          if (result.errorCount === 0) {
-            setTimeout(() => {
-              this.message = "";
-            }, 2000);
-          }
-          this.isLoading = false;
-        }
+        (results: any) =>
+          this.finishExtraction(results, (value) => JSON.stringify(value))
       );
     },
     async extractSeating() {
@@ -632,7 +653,7 @@ export default defineComponent({
         this.isCopyingDecklist = false;
       }
     },
-    async extractCardePlayers() {
+    async extractPlayers() {
       this.isLoading = true;
       let [tab] = await chrome.tabs.query({
         active: true,
@@ -642,20 +663,15 @@ export default defineComponent({
       chrome.scripting.executeScript(
         {
           target: { tabId: tab.id as number },
-          function: extractPlayersCarde,
-          args: [this.token ?? ""],
+          function:
+            this.currentSoftware === "rgn" ? extractRgn : extractPlayersCarde,
+          args:
+            this.currentSoftware === "rgn" ? ["players"] : [this.token ?? ""],
         },
-        (results: any) => {
-          const { result } = results[0];
-          navigator.clipboard.writeText(result.value.map((p) => `${p.gameId}\t${p.name}`).join("\n"));
-          this.message = result.message;
-          if (result.errorCount === 0) {
-            setTimeout(() => {
-              this.message = "";
-            }, 2000);
-          }
-          this.isLoading = false;
-        }
+        (results: any) =>
+          this.finishExtraction(results, (value) =>
+            value.map((p) => `${p.gameId}\t${p.name}`).join("\n")
+          )
       );
     },
     async extractLorcanaMeta() {
@@ -1117,6 +1133,221 @@ async function extractResultCarde(token) {
     message = `${errorCount} errors found. Copied to clipboard`;
   }
   return { value: result, message, errorCount: 0 };
+}
+
+// RGN has no API that carries the pairings: the whole state of the event manager is in the
+// Next.js RSC payload of the page, read with the session of the organizer. This function is
+// injected in the page, so everything it needs has to be inside it: one function reads the
+// state, then builds the export asked for.
+async function extractRgn(kind: "results" | "standings" | "players") {
+  const fail = (message: string) => ({ value: [], message, errorCount: 1 });
+  if (!/\/events\/\d+/.test(window.location.pathname)) {
+    return fail("Open a RGN event page");
+  }
+  let text = "";
+  try {
+    const response = await fetch(window.location.pathname, {
+      credentials: "include",
+      headers: { RSC: "1" },
+    });
+    if (!response.ok) {
+      return fail(`Error fetching data: ${response.status}`);
+    }
+    text = await response.text();
+  } catch (e) {
+    return fail("Error fetching data from RGN");
+  }
+
+  // The props of the event manager are the object holding both keys. Its line number changes
+  // from one deployment to the next, so every line that mentions it is searched.
+  const findState = (node: any): any => {
+    if (!node || typeof node !== "object") return null;
+    if (
+      !Array.isArray(node) &&
+      node.eventManagerState &&
+      typeof node.eventManagerState === "object" &&
+      node.tournament
+    ) {
+      return node;
+    }
+    for (const child of Array.isArray(node) ? node : Object.values(node)) {
+      const found = findState(child);
+      if (found) return found;
+    }
+    return null;
+  };
+  let state: any = null;
+  for (const line of text.split("\n")) {
+    if (!line.includes('"eventManagerState"')) continue;
+    try {
+      state = findState(JSON.parse(line.slice(line.indexOf(":") + 1)));
+    } catch (e) {
+      // Not a JSON line
+    }
+    if (state) break;
+  }
+  if (!state) {
+    return fail("Could not read the event data from RGN (page format changed?)");
+  }
+
+  // RGN names are "nickname#tag": only the nickname is exported.
+  const nickname = (riotId: any) =>
+    typeof riotId === "string" && riotId.includes("#")
+      ? riotId.slice(0, riotId.lastIndexOf("#"))
+      : riotId;
+
+  if (kind === "players") {
+    // playerNamesByTeam lists every player with its esports ID. It is a RSC reference ("$Q78") to another line of the payload, holding
+    // [esports ID, ["nickname#tag"]] pairs.
+    let teams: any = state.playerNamesByTeam;
+    const [, ref] =
+      (typeof teams === "string" && teams.match(/^\$Q([0-9a-f]+)$/)) || [];
+    if (ref) {
+      const line = text.split("\n").find((l) => l.startsWith(`${ref}:`));
+      try {
+        teams = line ? JSON.parse(line.slice(ref.length + 1)) : null;
+      } catch (e) {
+        teams = null;
+      }
+    }
+    if (!Array.isArray(teams)) teams = [];
+
+    // The names there are in lowercase. The standings, then the registrations, give the
+    // spelling used in the other exports.
+    const standings = Array.isArray(state.eventManagerState.standings)
+      ? state.eventManagerState.standings
+      : [];
+    const standingNames = new Map<string, any>(
+      standings.map((line: any) => [line.esportsTeamId, nickname(line.name)])
+    );
+    const registrants = Array.isArray(state.tournament.registrants)
+      ? state.tournament.registrants
+      : [];
+    const registrantNames = new Map<string, any>();
+    for (const registrant of registrants) {
+      if (typeof registrant?.displayName !== "string") continue;
+      registrantNames.set(
+        `${registrant.displayName}#${registrant.tagLine}`.toLowerCase(),
+        registrant.displayName
+      );
+    }
+
+    const players = new Map<string, any>();
+    for (const team of teams) {
+      if (!Array.isArray(team) || typeof team[0] !== "string" || !team[0]) continue;
+      const riotId = Array.isArray(team[1]) ? team[1][0] : undefined;
+      players.set(
+        team[0],
+        standingNames.get(team[0]) ??
+          registrantNames.get(String(riotId).toLowerCase()) ??
+          nickname(riotId)
+      );
+    }
+    for (const [gameId, name] of standingNames) {
+      if (!players.has(gameId)) players.set(gameId, name);
+    }
+    // Before round 1 is paired, RGN has no esports ID for the players: the registrations only
+    // carry internal UUIDs, which the results and standings never use.
+    if (players.size === 0) {
+      return fail("RGN gives no player ID before round 1 is paired");
+    }
+    const value = [...players].map(([gameId, name]) => ({ gameId, name }));
+    return { value, message: "Copied to clipboard", errorCount: 0 };
+  }
+
+  if (kind === "standings") {
+    const { eventManagerState } = state;
+    const rounds = Array.isArray(eventManagerState.standingsRounds)
+      ? eventManagerState.standingsRounds
+      : [];
+    let standings = eventManagerState.standings;
+    if (rounds.some((round: any) => round.isTopCut === true)) {
+      // During and after the top cut, the standings wanted are the ones ending the Swiss.
+      standings = [...rounds]
+        .reverse()
+        .find((round: any) => round.isTopCut === false)?.standings;
+    }
+    // A string here is a RSC reference ("$..."), never the standings themselves.
+    if (!Array.isArray(standings) || standings.length === 0) {
+      return fail("No standings found on this RGN event");
+    }
+    // A missing value comes as the string "$undefined", so the numbers are checked before
+    // being exported.
+    const value = standings.map((line: any) => ({
+      name: nickname(line.name),
+      gameId: line.esportsTeamId,
+      standing: typeof line.matchPoints === "number" ? line.matchPoints : undefined,
+      isDropped: line.status === "dropped",
+      rank: typeof line.rank === "number" ? line.rank : undefined,
+    }));
+    return { value, message: "Copied to clipboard", errorCount: 0 };
+  }
+
+  // A string here is a RSC reference ("$..."), never the matches themselves.
+  const matches = state.eventManagerState.currentRound?.matches;
+  if (!Array.isArray(matches) || matches.length === 0) {
+    return fail("No pairings found on this RGN event");
+  }
+
+  const errorTables: number[] = [];
+  const value = matches
+    .filter((match: any) => !match.isBye && match.tableNumber >= 0)
+    .map((match: any) => {
+      const { player1, player2 } = match;
+      let result;
+      if (match.status === "complete") {
+        const outcomes = Array.isArray(match.teamOutcomes) ? match.teamOutcomes : [];
+        const outcomeOf = (player: any) =>
+          outcomes.find((o: any) => o.esportsTeamId === player?.participantId)?.outcome;
+        const outcome1 = outcomeOf(player1);
+        const outcome2 = outcomeOf(player2);
+        if (outcome1 && outcome2) {
+          if (outcome1 === "WIN" && outcome2 !== "WIN") {
+            result = "1WIN";
+          } else if (outcome2 === "WIN" && outcome1 !== "WIN") {
+            result = "2WIN";
+          } else if (outcome1 === "TIE" && outcome2 === "TIE") {
+            result = "DRAW";
+          } else if (outcome1 === "FORFEIT" && outcome2 === "FORFEIT") {
+            result = "LOSSALL";
+          } else if (outcome1 === "FORFEIT") {
+            result = "2WIN";
+          } else if (outcome2 === "FORFEIT") {
+            result = "1WIN";
+          }
+        } else if (
+          outcomes.length === 0 &&
+          typeof player1?.score === "number" &&
+          typeof player2?.score === "number"
+        ) {
+          // No outcome reported with the match: the scores decide.
+          result =
+            player1.score > player2.score
+              ? "1WIN"
+              : player2.score > player1.score
+              ? "2WIN"
+              : "DRAW";
+        }
+        if (!result) errorTables.push(match.tableNumber);
+      }
+      return {
+        tableNumber: match.tableNumber,
+        playerName1: player1?.name || null,
+        playerGameId1: player1?.participantId || null,
+        playerName2: player2?.name || null,
+        playerGameId2: player2?.participantId || null,
+        result,
+      };
+    });
+
+  const errorCount = errorTables.length;
+  let message = "Copied to clipboard";
+  if (errorCount > 0) {
+    message = `${errorCount} results could not be read (table ${errorTables.join(
+      ", "
+    )}). Copied to clipboard`;
+  }
+  return { value, message, errorCount };
 }
 
 async function extractStandingCarde(token) {
