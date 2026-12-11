@@ -67,6 +67,8 @@ export function usePath() {
         canExtractStandings: computed(() => {
             if (currentSoftware.value === "carde") {
                 return currentUrl.value.includes("/standings");
+            } else if (currentSoftware.value === "rgn") {
+                return /\/events\/\d+/.test(currentUrl.value);
             }
             return false;
         }),

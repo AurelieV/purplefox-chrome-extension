@@ -44,7 +44,7 @@
           Extract results
         </button>
       </div>
-      <div v-else-if="canExtractStandings" class="flex justify-center mt-2">
+      <div v-if="canExtractStandings" class="flex justify-center mt-2">
         <button class="button" @click="extractStanding" :disabled="isLoading">
           Extract standings
         </button>
@@ -382,9 +382,14 @@ export default defineComponent({
             this.currentSoftware === "gem"
               ? extractResultGem
               : this.currentSoftware === "rgn"
-              ? extractResultRgn
+              ? extractRgn
               : extractResultCarde,
-          args: this.currentSoftware === "carde" ? [this.token ?? ""] : [],
+          args:
+            this.currentSoftware === "carde"
+              ? [this.token ?? ""]
+              : this.currentSoftware === "rgn"
+              ? ["results"]
+              : [],
         },
         (results: any) => {
           const { result } = results[0];
@@ -428,8 +433,10 @@ export default defineComponent({
       chrome.scripting.executeScript(
         {
           target: { tabId: tab.id as number },
-          function: extractStandingCarde,
-          args: [this.token ?? ""],
+          function:
+            this.currentSoftware === "rgn" ? extractRgn : extractStandingCarde,
+          args:
+            this.currentSoftware === "rgn" ? ["standings"] : [this.token ?? ""],
         },
         (results: any) => {
           const { result } = results[0];
@@ -1123,8 +1130,9 @@ async function extractResultCarde(token) {
 
 // RGN has no API that carries the pairings: the whole state of the event manager is in the
 // Next.js RSC payload of the page, read with the session of the organizer. This function is
-// injected in the page, so everything it needs has to be inside it.
-async function extractResultRgn() {
+// injected in the page, so everything it needs has to be inside it: one function reads the
+// state, then builds the export asked for.
+async function extractRgn(kind: "results" | "standings") {
   const fail = (message: string) => ({ value: [], message, errorCount: 1 });
   if (!/\/events\/\d+/.test(window.location.pathname)) {
     return fail("Open a RGN event page");
@@ -1173,6 +1181,37 @@ async function extractResultRgn() {
   }
   if (!state) {
     return fail("Could not read the event data from RGN (page format changed?)");
+  }
+
+  if (kind === "standings") {
+    const { eventManagerState } = state;
+    const rounds = Array.isArray(eventManagerState.standingsRounds)
+      ? eventManagerState.standingsRounds
+      : [];
+    let standings = eventManagerState.standings;
+    if (rounds.some((round: any) => round.isTopCut === true)) {
+      // During and after the top cut, the standings wanted are the ones ending the Swiss.
+      standings = [...rounds]
+        .reverse()
+        .find((round: any) => round.isTopCut === false)?.standings;
+    }
+    // A string here is a RSC reference ("$..."), never the standings themselves.
+    if (!Array.isArray(standings) || standings.length === 0) {
+      return fail("No standings found on this RGN event");
+    }
+    // RGN names are "nickname#tag": only the nickname is kept. A missing value comes as the
+    // string "$undefined", so the numbers are checked before being exported.
+    const value = standings.map((line: any) => ({
+      name:
+        typeof line.name === "string" && line.name.includes("#")
+          ? line.name.slice(0, line.name.lastIndexOf("#"))
+          : line.name,
+      gameId: line.esportsTeamId,
+      standing: typeof line.matchPoints === "number" ? line.matchPoints : undefined,
+      isDropped: line.status === "dropped",
+      rank: typeof line.rank === "number" ? line.rank : undefined,
+    }));
+    return { value, message: "Copied to clipboard", errorCount: 0 };
   }
 
   // A string here is a RSC reference ("$..."), never the matches themselves.
